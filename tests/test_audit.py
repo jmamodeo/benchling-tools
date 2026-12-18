@@ -797,3 +797,31 @@ async def test_export_follows_pages_and_stops_on_repeated_token(runtime, fake, t
             file_format="csv",
         )
     assert not (tmp_path / "loop.csv").exists()
+
+
+async def test_export_stops_on_an_empty_next_token(runtime, fake, tmp_path) -> None:
+    load(fake)
+    entries = [r for r in HISTORY if r["itemId"] == ENTRY_ID]
+    _serve_audit_pages(runtime, [{"items": entries, "nextToken": ""}])
+    path = tmp_path / "empty-token.csv"
+    out = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(path), file_format="csv"
+    )
+    assert out["event_count"] == len(entries)
+    assert path.exists()
+
+
+async def test_mcp_audit_integer_schemas_say_integer(benchling_env, fake) -> None:
+    from conftest import runtime_for
+
+    from benchling_tools.mcp_server import build_mcp_server
+    from benchling_tools.runtime import RuntimePool
+
+    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
+    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
+    await pool.close()
+    for tool, param in (("audit_list", "limit"), ("audit_export", "max_events")):
+        if tool not in tools:
+            continue
+        assert tools[tool].inputSchema["properties"][param]["type"] == "integer", tool
+    assert "audit_list" in tools
