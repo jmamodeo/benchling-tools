@@ -499,3 +499,138 @@ async def test_audit_uncovered_write_race_oserror_reraise_and_missing_id(
         runtime.service, object_ref=ENTRY_ID, path=str(out_path), file_format="json"
     )
     assert res["event_count"] == 5
+
+
+async def test_audit_summarize_counts_tiebreaks_and_csv_cell_booleans() -> None:
+    events = [
+        {
+            "user_id": "ent_b",
+            "user_handle": "beta",
+            "user_name": "Beta User",
+            "action": "Zebra",
+            "item_type": "Result",
+            "created_at": "2026-06-11T12:00:00Z",
+        },
+        {
+            "user_id": "ent_a",
+            "user_handle": "alpha",
+            "user_name": "Alpha User",
+            "action": "Alpha",
+            "item_type": "Entry",
+            "created_at": "2026-06-12T12:00:00Z",
+        },
+        {
+            "user_id": "ent_a",
+            "user_handle": "alpha",
+            "user_name": "Alpha User",
+            "action": "Alpha",
+            "item_type": "Entry",
+            "created_at": "2026-06-13T12:00:00Z",
+        },
+        {
+            "user_id": "ent_c",
+            "user_handle": "gamma",
+            "user_name": "Gamma User",
+            "action": "Beta",
+            "item_type": "Result",
+            "created_at": "2026-06-14T12:00:00Z",
+        },
+    ]
+    summary = audit.summarize(events)
+    assert summary["users"] == [
+        {"user_id": "ent_a", "user_handle": "alpha", "user_name": "Alpha User", "count": 2},
+        {"user_id": "ent_b", "user_handle": "beta", "user_name": "Beta User", "count": 1},
+        {"user_id": "ent_c", "user_handle": "gamma", "user_name": "Gamma User", "count": 1},
+    ]
+    # Tie-breaking for actions with equal count (1): Beta before Zebra
+    assert summary["actions"] == [
+        {"value": "Alpha", "count": 2},
+        {"value": "Beta", "count": 1},
+        {"value": "Zebra", "count": 1},
+    ]
+    assert summary["items"] == [
+        {"value": "Entry", "count": 2},
+        {"value": "Result", "count": 2},
+    ]
+    assert audit._csv_cell(True) == "true"
+    assert audit._csv_cell(False) == "false"
+
+
+async def test_audit_export_forwards_filters_requires_object_and_checks_boundaries(
+    runtime, fake, tmp_path, monkeypatch
+) -> None:
+    load(fake)
+    # Missing object_ref must be rejected for export_history
+    with pytest.raises(ValidationError):
+        await audit.export_history(
+            runtime.service, object_ref=None, path=str(tmp_path / "no_obj.csv")
+        )
+
+    # max_events rejects bool and accepts 1 and MAX_EVENTS_LIMIT
+    for bad in (True, False):
+        with pytest.raises(ValidationError):
+            await audit.export_history(
+                runtime.service,
+                object_ref=ENTRY_ID,
+                path=str(tmp_path / "bool.csv"),
+                max_events=bad,
+            )
+    assert audit._max_events(1) == 1
+    assert audit._max_events(audit.MAX_EVENTS_LIMIT) == audit.MAX_EVENTS_LIMIT
+    # _values accepts exactly maximum items
+    assert (
+        len(
+            audit._values(
+                [f"a{i}" for i in range(audit.FILTER_LIMIT)], "action", audit.FILTER_LIMIT
+            )
+        )
+        == audit.FILTER_LIMIT
+    )
+
+    # list_audit_log default limit=50, api_version=3, and rejects non-dict item in items
+    listed = await audit.list_audit_log(runtime.service)
+    assert listed["routing"]["api_version"] == 3
+    assert fake.calls[-1].params["pageSize"] == "50"
+
+    # export_history forwards sort, actions, users, reason_codes, created_after, created_before
+    json_path = tmp_path / "filtered.json"
+    res = await audit.export_history(
+        runtime.service,
+        object_ref=ENTRY_ID,
+        path=str(json_path),
+        file_format="json",
+        sort="created-desc",
+        actions=["Archived"],
+        users=["ent_user1"],
+        reason_codes=["cleanup"],
+        created_after="2026-06-01",
+        created_before="2026-06-30",
+    )
+    params = fake.calls[-1].params
+    assert params["sort"] == "createdAt:desc"
+    assert params["action.anyOf"] == "Archived"
+    assert params["userId.anyOf"] == "ent_user1"
+    assert params["reasonCode.anyOf"] == "cleanup"
+    assert params["createdAt.gte"] == "2026-06-01T00:00:00Z"
+    assert params["createdAt.lte"] == "2026-06-30T23:59:59Z"
+    assert res["path"] == str(json_path)
+    doc = json.loads(json_path.read_text(encoding="utf-8"))
+    assert doc["source"]["api_version"] == 3
+    assert doc["source"]["object"]["object_id"] == ENTRY_ID
+
+    # CSV export uses LF line endings (no CRLF)
+    csv_path = tmp_path / "lf.csv"
+    await audit.export_history(runtime.service, object_ref=ENTRY_ID, path=str(csv_path))
+    raw_bytes = csv_path.read_bytes()
+    assert b"\r\n" not in raw_bytes
+    assert b"\n" in raw_bytes
+
+    # Non-dict item in audit-log items raises UpstreamError
+    from benchling_tools.errors import UpstreamError
+
+    async def bad_request(*args, **kwargs):
+        return {"items": ["not-a-dict"]}
+
+    monkeypatch.setattr(runtime.service.api, "request", bad_request)
+    with pytest.raises(UpstreamError):
+        await audit.list_audit_log(runtime.service)
