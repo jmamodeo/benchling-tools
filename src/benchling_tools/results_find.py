@@ -296,6 +296,15 @@ def _item(record: dict[str, Any], bound: list[tuple[dict[str, Any], str]]) -> di
     }
 
 
+def _check_next_token(token: object, path: str) -> None:
+    """A next token is a string, or null or empty at the end of the list."""
+    if token is not None and not isinstance(token, str):
+        raise UpstreamError(
+            "Benchling returned a pagination token that is not a string",
+            details={"path": path},
+        )
+
+
 async def find_results(
     service: BenchlingService,
     *,
@@ -382,10 +391,15 @@ async def find_results(
                 "Benchling returned an unexpected result list response",
                 details={"path": "/result/items"},
             )
+        if any(not isinstance(record, dict) for record in records):
+            raise UpstreamError(
+                "Benchling returned an unexpected result list response",
+                details={"path": "/result/items"},
+            )
         for record in records:
-            if isinstance(record, dict):
-                scanned += 1
-                keep(record)
+            scanned += 1
+            keep(record)
+        _check_next_token(page.get("raw_next_token", page.get("next_token")), "/result/items")
         next_token = page.get("next_token")
         if not next_token:
             token = None
@@ -438,6 +452,7 @@ async def find_results(
             if len(matched) > before_count and isinstance(record.get("id"), str):
                 matched[-1]["v2_id"] = record["id"]
                 seen_ids.add(record["id"])
+        _check_next_token(payload.get("nextToken"), "/assay-results")
         next_token = payload.get("nextToken") or None
         if not next_token:
             v2_token = None

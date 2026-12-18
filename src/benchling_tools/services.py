@@ -2418,6 +2418,9 @@ class BenchlingService:
         # not treat it as one can check this flag; the default stays an empty list.
         if "items" not in payload:
             page["items_missing"] = True
+        # ``next_token`` turns any falsey value into None. Callers that must not read a
+        # malformed token as the end of the list can check the value as returned.
+        page["raw_next_token"] = payload.get("nextToken")
         return page
 
     async def list_all_results(

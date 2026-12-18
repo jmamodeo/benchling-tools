@@ -351,15 +351,15 @@ async def test_creator_given_as_string_and_duplicates(runtime, fake) -> None:
     assert found["filters"]["creators"] == ["ent_fixture1"]
 
 
-async def test_non_dict_items_are_skipped(runtime, fake, monkeypatch) -> None:
+async def test_non_dict_items_are_upstream_error(runtime, fake, monkeypatch) -> None:
     setup(fake)
 
     async def odd(params, *, cursor=None):
         return {"items": ["junk", fake.results[0]], "next_token": None}
 
     monkeypatch.setattr(runtime.service, "_result_page", odd)
-    found = await find_results(runtime.service, schema=SCHEMA)
-    assert found["scanned"] == 1
+    with pytest.raises(UpstreamError, match="unexpected result list"):
+        await find_results(runtime.service, schema=SCHEMA)
 
 
 async def test_cursor_equal_to_next_token_is_a_repeated_token(runtime, fake, monkeypatch) -> None:
@@ -1026,3 +1026,50 @@ async def test_mcp_max_pages_accepts_what_the_cli_accepts(
     assert cli_result == (accepted, used)
     assert mcp_result == cli_result
     assert fake.writes() == []
+
+
+def _serve_pages(runtime, path_target: str, pages: list) -> None:
+    """Return ``pages`` in order for ``path_target`` (the last one repeats)."""
+    original = runtime.service.api.request
+    state = {"n": 0}
+
+    async def wrapped(method, path, **kwargs):
+        if path == path_target:
+            index = min(state["n"], len(pages) - 1)
+            state["n"] += 1
+            return pages[index]
+        return await original(method, path, **kwargs)
+
+    runtime.service.api.request = wrapped
+
+
+async def test_v3_list_record_that_is_not_an_object_is_upstream_error(runtime, fake) -> None:
+    setup(fake)
+    for bad in ("junk", None, ["result_a"]):
+        _serve_pages(runtime, "/result/items", [{"items": [result("result_a", "RUN-7"), bad]}])
+        with pytest.raises(UpstreamError, match="unexpected result list"):
+            await find_results(runtime.service, schema=SCHEMA)
+
+
+async def test_v3_and_v2_next_token_that_is_not_a_string_is_upstream_error(runtime, fake) -> None:
+    for path, key, record in (
+        ("/result/items", "items", result("result_a", "RUN-7")),
+        ("/assay-results", "assayResults", {"id": "v2-1", "schemaId": SCHEMA, "fields": {}}),
+    ):
+        for bad in (0, False, 5, ["a"], {"a": 1}):
+            setup(fake)
+            fake.assay_results = []
+            _serve_pages(runtime, path, [{key: [record], "nextToken": bad}, {key: []}])
+            with pytest.raises(UpstreamError, match="pagination token that is not a string"):
+                await find_results(runtime.service, schema=SCHEMA)
+
+
+async def test_empty_string_next_token_still_ends_the_scan(runtime, fake) -> None:
+    setup(fake)
+    fake.assay_results = []
+    _serve_pages(
+        runtime, "/result/items", [{"items": [result("result_a", "RUN-7")], "nextToken": ""}]
+    )
+    found = await find_results(runtime.service, schema=SCHEMA)
+    assert found["scanned"] == 1
+    assert found["complete"] is True
