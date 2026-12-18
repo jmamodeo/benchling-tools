@@ -944,3 +944,59 @@ async def test_results_find_max_pages_limit_cursor_padding_schema_kind_and_schem
     monkeypatch.setattr(runtime.service, "find_schema", spy_find)
     await find_results(runtime.service, schema="Assay Result Schema")
     assert seen_kinds == ["result"]
+
+
+async def _mcp_max_pages(pool, value: object) -> tuple[bool, object]:
+    """Call results_find over MCP; return (accepted, max_pages used or None)."""
+    async with Client(build_mcp_server(pool)._mcp_server) as client:
+        reply = await client.call_tool(
+            "results_find", {"env": "sandbox", "schema": SCHEMA, "max_pages": value}
+        )
+    if reply.structuredContent is None:
+        return False, None
+    body = reply.structuredContent
+    return bool(body["ok"]), body["data"]["max_pages"] if body["ok"] else None
+
+
+def _cli_max_pages(value: str) -> tuple[bool, object]:
+    output = CliRunner().invoke(
+        cli.app,
+        ["results", "find", "--schema", SCHEMA, "--max-pages", value, "--env", "sandbox"],
+    )
+    body = json.loads(output.stdout)
+    return bool(body["ok"]), body["data"]["max_pages"] if body["ok"] else None
+
+
+@pytest.mark.parametrize(
+    ("cli_text", "mcp_value", "accepted", "used"),
+    [
+        ("1", 1, True, 1),
+        ("1_0", "1_0", True, 10),
+        ("+2", "+2", True, 2),
+        ("٢", "٢", True, 2),
+        ("true", True, False, None),
+        ("false", False, False, None),
+        ("5.0", 5.0, False, None),
+        ("5.0", "5.0", False, None),
+        ("1e1", "1e1", False, None),
+    ],
+)
+async def test_mcp_max_pages_accepts_what_the_cli_accepts(
+    benchling_env,
+    fake,
+    monkeypatch,
+    cli_text: str,
+    mcp_value: object,
+    accepted: bool,
+    used: object,
+) -> None:
+    from benchling_tools.runtime import RuntimePool
+
+    setup(fake)
+    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
+    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
+    cli_result = await asyncio.to_thread(_cli_max_pages, cli_text)
+    mcp_result = await _mcp_max_pages(pool, mcp_value)
+    assert cli_result == (accepted, used)
+    assert mcp_result == cli_result
+    assert fake.writes() == []

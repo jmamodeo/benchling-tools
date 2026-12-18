@@ -21,7 +21,16 @@ from typer.core import TyperGroup
 from . import __version__, capacity, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
-from .commands import CLI_ONLY_ATTR, TOOL_ATTR, Call, Command, McpParam, declare, surface_text
+from .commands import (
+    CLI_ONLY_ATTR,
+    TOOL_ATTR,
+    Call,
+    Command,
+    McpParam,
+    declare,
+    mcp_integer,
+    surface_text,
+)
 from .credentials import build_environment, collect_status, login, login_fix_values, logout
 from .environment import (
     ENV_NAME,
@@ -1386,8 +1395,13 @@ async def results_list(
     return page
 
 
+_MAX_PAGES_HELP = (
+    f"Most pages of 100 results to scan, from 1 to {MAX_PAGES_LIMIT} (default {DEFAULT_MAX_PAGES})."
+)
+
+
 @results_app.command("find")
-@command(read_only=True)
+@command(read_only=True, mcp_params={"max_pages": mcp_integer(_MAX_PAGES_HELP)})
 async def results_find(
     call: Call,
     schema: str = typer.Option(
@@ -1426,10 +1440,7 @@ async def results_find(
         "--max-pages",
         min=1,
         max=MAX_PAGES_LIMIT,
-        help=(
-            f"Most pages of 100 results to scan, from 1 to {MAX_PAGES_LIMIT} "
-            f"(default {DEFAULT_MAX_PAGES})."
-        ),
+        help=_MAX_PAGES_HELP,
     ),
     cursor: str | None = typer.Option(
         None, "--cursor", help="next_token from a scan that stopped at --max-pages."
