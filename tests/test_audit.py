@@ -380,3 +380,20 @@ async def test_export_drops_a_record_repeated_across_pages(runtime, fake, tmp_pa
         runtime.service, object_ref=ENTRY_ID, path=str(tmp_path / "h.csv")
     )
     assert result["event_count"] == 4
+
+
+async def test_time_range_compares_fractional_seconds_as_times(runtime, fake) -> None:
+    load(fake)
+    # Text order puts "...00.500Z" before "...00Z", but the time is later.
+    with pytest.raises(ValidationError, match="later than"):
+        await audit.list_audit_log(
+            runtime.service,
+            created_after="2026-06-15T12:00:00.500Z",
+            created_before="2026-06-15T12:00:00Z",
+        )
+    page = await audit.list_audit_log(
+        runtime.service,
+        created_after="2026-06-15T12:00:00Z",
+        created_before="2026-06-15T12:00:00.500Z",
+    )
+    assert page["filters"]["created_before"] == "2026-06-15T12:00:00.500000Z"

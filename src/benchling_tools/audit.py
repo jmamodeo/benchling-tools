@@ -116,7 +116,7 @@ def _values(value: object, label: str, maximum: int) -> list[str]:
     return values
 
 
-def _bound(value: object, label: str, *, end_of_day: bool) -> str | None:
+def _bound(value: object, label: str, *, end_of_day: bool) -> tuple[str, datetime] | None:
     """A UTC RFC 3339 bound. A bare date is the start or end of that UTC day."""
     if value is None:
         return None
@@ -134,7 +134,8 @@ def _bound(value: object, label: str, *, end_of_day: bool) -> str | None:
             f"{label} has no time zone. Use YYYY-MM-DD or an RFC 3339 timestamp with a "
             "zone, such as 2026-06-15T12:00:00Z."
         )
-    return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    utc = parsed.astimezone(UTC)
+    return utc.isoformat().replace("+00:00", "Z"), utc
 
 
 def _sort(value: object) -> str:
@@ -231,13 +232,14 @@ def _filters(
     after = _bound(created_after, "created_after", end_of_day=False)
     before = _bound(created_before, "created_before", end_of_day=True)
     if after is not None:
-        params["createdAt.gte"] = after
+        params["createdAt.gte"] = after[0]
     if before is not None:
-        params["createdAt.lte"] = before
-    if after is not None and before is not None and after > before:
+        params["createdAt.lte"] = before[0]
+    # Compare the parsed times, not their text: "...00.5Z" sorts before "...00Z".
+    if after is not None and before is not None and after[1] > before[1]:
         raise ValidationError("created_after is later than created_before")
-    echoed["created_after"] = after
-    echoed["created_before"] = before
+    echoed["created_after"] = after[0] if after is not None else None
+    echoed["created_before"] = before[0] if before is not None else None
     return params, echoed
 
 

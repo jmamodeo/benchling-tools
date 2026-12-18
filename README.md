@@ -80,6 +80,7 @@ Every command, the six change families, spec shapes, result uploads and attachme
 | `container get --location` | Read a container and its location path, from its well, box or plate up to the top location. Read-only. |
 | `results capacity` | Report each results table's used rows, known pending results, planned rows, and remaining room under Benchling's 1,000-row limit. Read-only. |
 | `audit list` | List audit-log records for objects, users, actions, or a time range, with a summary of who changed what and through which client. Read-only. |
+| `audit get` | Read one audit-log record by its audit-log ID. Read-only. |
 | `audit export` | Write one object's full change history to a local CSV or JSON file. Reads Benchling only. |
 | `results verify` | Diff a result upload plan, or with `--payload` the bulk-create body an SDK client sent, against the records Benchling holds. Read-only. |
 
