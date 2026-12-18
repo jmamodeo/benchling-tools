@@ -682,6 +682,32 @@ _MULTI_KIND = "results-tables"
 _ROW_IDENTITY = ("entry_id", "table_name", "table_id")
 
 
+def _multi_column_names(tables: list[list[str]]) -> list[dict[str, str]]:
+    """Map each table's column names to output names that do not hide another column.
+
+    A table column named entry_id, table_name, or table_id would overwrite the
+    leading identity column, so it gets a ``__table`` suffix. The suffixed name is
+    lengthened while any table has a real column of that name, so the renamed
+    column never merges with a genuine column.
+    """
+    taken = set(_ROW_IDENTITY)
+    for table_columns in tables:
+        taken.update(table_columns)
+    renames: dict[str, str] = {}
+    for identity in _ROW_IDENTITY:
+        if identity not in taken:
+            continue
+        candidate = f"{identity}__table"
+        while candidate in taken:
+            candidate += "_"
+        renames[identity] = candidate
+        taken.add(candidate)
+    return [
+        {column: renames.get(column, column) for column in table_columns}
+        for table_columns in tables
+    ]
+
+
 async def export_entries(
     service: BenchlingService,
     *,
@@ -747,16 +773,11 @@ async def export_entries(
                 summary["export_via"] = "assay_results"
             tables.append(summary)
     columns = list(_ROW_IDENTITY)
-    names: list[dict[str, str]] = []
-    for _, _, _, table_columns, _ in loaded:
-        renamed: dict[str, str] = {}
-        for column in table_columns:
-            # A table column named like a leading column is kept under a suffixed name.
-            target = f"{column}__table" if column in _ROW_IDENTITY else column
-            renamed[column] = target
+    names = _multi_column_names([table_columns for _, _, _, table_columns, _ in loaded])
+    for renamed in names:
+        for target in renamed.values():
             if target not in columns:
                 columns.append(target)
-        names.append(renamed)
     rows_out: list[dict[str, Any]] = []
     for (entry_id, name, table_id, table_columns, rows), renamed in zip(loaded, names, strict=True):
         for row in rows:

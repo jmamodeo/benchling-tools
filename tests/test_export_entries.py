@@ -349,3 +349,31 @@ async def test_repeated_entry_page_token_stops_the_export(runtime, fake, tmp_pat
     with pytest.raises(UpstreamError):
         await _run(runtime, tmp_path / "loop.json", folder="lib_abc123")
     assert not (tmp_path / "loop.json").exists()
+
+
+async def test_renamed_identity_column_does_not_merge_with_a_real_suffix_column(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    # SECOND's Plate B has a column named entry_id, which is renamed.
+    ninth = "etr_list9"
+    fake.add_entry(ninth, "EXP-9", "Ninth note")
+    fake.add_rows_table(
+        "docpart_d",
+        "Plate D",
+        [{"name": "entry_id__table"}, {"name": "Well"}],
+        [[text_cell("own value"), text_cell("D1")]],
+        entry_id=ninth,
+    )
+    fake.other_entries[ninth]["parts"][-1]["apiId"] = "strtbl_d"
+    fake.entry_result_tables[ninth] = [_note("strtbl_d", "Plate D")]
+    path = tmp_path / "collide.json"
+    summary = await _run(runtime, path, entries=[SECOND, ninth])
+    assert "entry_id__table_" in summary["columns"]
+    assert "entry_id__table" in summary["columns"]
+    rows = {row["table_id"]: row for row in _rows(path)}
+    assert rows["strtbl_b"]["entry_id__table_"] == "x"
+    assert rows["strtbl_b"]["entry_id__table"] is None
+    assert rows["strtbl_d"]["entry_id__table"] == "own value"
+    assert rows["strtbl_d"]["entry_id__table_"] is None
+    assert rows["strtbl_b"]["entry_id"] == SECOND
