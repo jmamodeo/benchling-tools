@@ -835,3 +835,289 @@ def test_warehouse_edge_cases_and_error_paths(monkeypatch) -> None:
     store.environments_path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValidationError):
         store.resolve("dev")
+
+
+def test_warehouse_unique_column_keys_no_collision(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure_env("dev", "https://sandbox.benchling.com")
+    store = EnvironmentConfigStore()
+    warehouse_login(
+        store,
+        name="dev",
+        host=WH_HOST,
+        username=WH_USER,
+        password=WH_PASS,
+        connector=_make_connector(FakeConnection(FakeCursor(description=[("ok",)], rows=[(1,)])))[
+            1
+        ],
+    )
+    env = store.resolve("dev")
+    cur = FakeCursor(description=[("id",), ("id_2",), ("id",)], rows=[(1, 2, 3)])
+    result = execute_warehouse_query(
+        env,
+        sql="SELECT 1 AS id, 2 AS id_2, 3 AS id",
+        connector=_make_connector(FakeConnection(cur))[1],
+    )
+    assert result["columns"] == ["id", "id_2", "id"]
+    assert result["rows"] == [{"id": 1, "id_2": 2, "id_3": 3}]
+
+
+def test_warehouse_sql_edge_cases_and_bounds(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Escaped double quotes inside identifier, Unicode identifiers, nested block comments with CR/LF
+    assert validate_read_only_sql('SELECT "a""b", café FROM "my""table"') == (
+        'SELECT "a""b", café FROM "my""table"'
+    )
+    nested = "/* outer\n/* inner\r*/ still outer */ SELECT 1; -- trailing note\n"
+    assert validate_read_only_sql(nested) == "/* outer\n/* inner\r*/ still outer */ SELECT 1"
+    assert validate_read_only_sql("SELECT 1; /* trailing block */") == "SELECT 1"
+
+    for empty_sql in ("", "   \n\t  ", "-- comment only", "/* block only */"):
+        with pytest.raises(ValidationError):
+            validate_read_only_sql(empty_sql)
+
+    configure_env("dev", "https://sandbox.benchling.com")
+    store = EnvironmentConfigStore()
+    warehouse_login(
+        store,
+        name="dev",
+        host=WH_HOST,
+        username=WH_USER,
+        password=WH_PASS,
+        connector=_make_connector(FakeConnection(FakeCursor(description=[("ok",)], rows=[(1,)])))[
+            1
+        ],
+    )
+    env = store.resolve("dev")
+
+    # Limit and timeout boundaries (1, max, max+1)
+    for limit_val, timeout_val in ((1, 1), (10_000, 300)):
+        cur = FakeCursor(description=[("n",)], rows=[(1,)])
+        out = execute_warehouse_query(
+            env,
+            sql="SELECT 1 AS n",
+            limit=limit_val,
+            timeout_seconds=timeout_val,
+            connector=_make_connector(FakeConnection(cur))[1],
+        )
+        assert out["limit"] == limit_val
+        assert out["timeout_seconds"] == timeout_val
+    with pytest.raises(ValidationError):
+        execute_warehouse_query(env, sql="SELECT 1", limit=10_001)
+    with pytest.raises(ValidationError):
+        execute_warehouse_query(env, sql="SELECT 1", timeout_seconds=301)
+
+
+def test_warehouse_coverage_error_paths_and_rollback(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from benchling_tools.credentials import collect_status
+    from benchling_tools.warehouse import (
+        _column_names,
+        _read_file,
+        _rollback_warehouse,
+        build_warehouse_config,
+        connect_warehouse,
+    )
+
+    configure_env("dev", "https://sandbox.benchling.com")
+    store = EnvironmentConfigStore()
+
+    # Non-ValueError Pydantic validation error (port out of range -> ge=1)
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        build_warehouse_config(env="dev", host=WH_HOST, port=0, username=WH_USER)
+
+    # Bypassed sslmode in connect_warehouse
+    bad_cfg = WarehouseConfig.model_construct(
+        host=WH_HOST,
+        port=5432,
+        database="warehouse",
+        username=WH_USER,
+        sslmode="disable",
+        sslrootcert=None,
+    )
+    with pytest.raises(ValidationError, match="verify-ca"):
+        connect_warehouse(bad_cfg, WH_PASS)
+
+    # BenchlingAgentError passthrough in connect, verify, and query + password redaction
+    good_cfg = build_warehouse_config(env="dev", host=WH_HOST, username=WH_USER)
+    with pytest.raises(ValidationError, match="boom-connect"):
+        connect_warehouse(
+            good_cfg,
+            WH_PASS,
+            connector=lambda **kw: (_ for _ in ()).throw(ValidationError("boom-connect")),
+        )
+
+    with pytest.raises(ValidationError, match="boom-verify"):
+        warehouse_login(
+            store,
+            name="dev",
+            host=WH_HOST,
+            username=WH_USER,
+            password=WH_PASS,
+            connector=_make_connector(
+                FakeConnection(FakeCursor(error=ValidationError("boom-verify")))
+            )[1],
+        )
+
+    # Password redaction in connect error
+    with pytest.raises(UpstreamError) as exc_info:
+        connect_warehouse(
+            good_cfg,
+            WH_PASS,
+            connector=lambda **kw: (_ for _ in ()).throw(RuntimeError(f"failed with {WH_PASS}")),
+        )
+    assert WH_PASS not in str(exc_info.value)
+
+    # Login with sslrootcert so collect_status covers sslrootcert branch
+    cert_file = tmp_path / "root.crt"
+    cert_file.write_text("DUMMY-CERT", encoding="utf-8")
+    warehouse_login(
+        store,
+        name="dev",
+        host=WH_HOST,
+        username=WH_USER,
+        password=WH_PASS,
+        sslrootcert=str(cert_file),
+        connector=_make_connector(FakeConnection(FakeCursor(description=[("ok",)], rows=[(1,)])))[
+            1
+        ],
+    )
+    status = collect_status(store, Keychain(), name="dev", check=False)
+    assert status.environments["dev"]["warehouse"]["sslrootcert"] == str(cert_file)
+
+    # Login overwrite failure restores previous password + covers BenchlingAgentError rollback
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            EnvironmentConfigStore,
+            "set_warehouse",
+            lambda self, name, wh: (_ for _ in ()).throw(ValidationError("write blocked")),
+        )
+        with pytest.raises(ValidationError, match="write blocked"):
+            warehouse_login(
+                store,
+                name="dev",
+                host=WH_HOST,
+                username=WH_USER,
+                password="new-password-value",
+                connector=_make_connector(
+                    FakeConnection(FakeCursor(description=[("ok",)], rows=[(1,)]))
+                )[1],
+            )
+    assert warehouse_keychain().get("dev") == WH_PASS
+
+    # _rollback_warehouse failure raises AuthenticationError; _read_file on missing path
+    empty_store = EnvironmentConfigStore(tmp_path / "missing-home")
+    assert _read_file(empty_store) is None
+    _rollback_warehouse(empty_store, warehouse_keychain(), "dev", WH_PASS, None)
+
+    class _FailingKeychain(Keychain):
+        def set(self, account: str, secret: str) -> None:
+            raise RuntimeError("keychain offline")
+
+    with pytest.raises(AuthenticationError, match="could not be restored"):
+        _rollback_warehouse(store, _FailingKeychain(), "dev", WH_PASS, None)
+
+    # Query BenchlingAgentError passthrough and rollback exception in finally
+    class _QueryErrConn(FakeConnection):
+        def rollback(self) -> None:
+            raise RuntimeError("rollback failed")
+
+    env = store.resolve("dev")
+    with pytest.raises(ValidationError, match="boom-query"):
+        execute_warehouse_query(
+            env,
+            sql="SELECT 42",
+            connector=_make_connector(
+                _QueryErrConn(FakeCursor(error=ValidationError("boom-query")))
+            )[1],
+        )
+
+    # _column_names with non-sequence / non-named object
+    assert _column_names([object()]) == ["column_1"]
+
+    # warehouse_logout when config exists, keyring entry is missing, and set_warehouse fails
+    warehouse_keychain().delete("dev")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            EnvironmentConfigStore,
+            "set_warehouse",
+            lambda self, name, wh: (_ for _ in ()).throw(OSError("disk full")),
+        )
+        with pytest.raises(OSError, match="disk full"):
+            warehouse_logout(store, name="dev")
+    assert warehouse_keychain().get("dev") is None
+
+    # auth logout rollback restores warehouse password when store.remove fails
+    warehouse_keychain().set("dev", WH_PASS)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            EnvironmentConfigStore,
+            "remove",
+            lambda self, name: (_ for _ in ()).throw(OSError("cannot remove")),
+        )
+        with pytest.raises(OSError, match="cannot remove"):
+            oauth_logout(store, Keychain(), name="dev")
+    assert warehouse_keychain().get("dev") == WH_PASS
+
+
+def test_warehouse_cli_stdin_crlf_and_noninteractive_partial_flags(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure_env("dev", "https://sandbox.benchling.com")
+    _, connector = _make_connector(FakeConnection(FakeCursor(description=[("ok",)], rows=[(1,)])))
+    monkeypatch.setattr(
+        "benchling_tools.warehouse._load_psycopg",
+        lambda: type("Psycopg", (), {"connect": staticmethod(connector)})(),
+    )
+
+    # Non-interactive login with --password-stdin but missing --host and --username (password=False)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    r_missing = CliRunner().invoke(
+        cli.app,
+        ["warehouse", "login", "--env", "dev", "--password-stdin"],
+        input=f"{WH_PASS}\r\n",
+    )
+    assert r_missing.exit_code == 2
+    payload = json.loads(r_missing.stdout)
+    assert payload["error"]["details"]["missing_flags"] == ["--host", "--username"]
+
+    # --password-stdin with CRLF
+    r_crlf = CliRunner().invoke(
+        cli.app,
+        [
+            "warehouse",
+            "login",
+            "--env",
+            "dev",
+            "--host",
+            WH_HOST,
+            "--username",
+            WH_USER,
+            "--password-stdin",
+        ],
+        input=f"{WH_PASS}\r\n",
+    )
+    assert r_crlf.exit_code == 0, r_crlf.stdout
+    assert warehouse_keychain().get("dev") == WH_PASS
+
+    # --password-stdin with no trailing newline
+    r_nonewline = CliRunner().invoke(
+        cli.app,
+        [
+            "warehouse",
+            "login",
+            "--env",
+            "dev",
+            "--host",
+            WH_HOST,
+            "--username",
+            WH_USER,
+            "--password-stdin",
+        ],
+        input=WH_PASS,
+    )
+    assert r_nonewline.exit_code == 0, r_nonewline.stdout
+    assert warehouse_keychain().get("dev") == WH_PASS

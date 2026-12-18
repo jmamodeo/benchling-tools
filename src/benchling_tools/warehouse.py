@@ -533,13 +533,23 @@ def _csv_cell(value: Any) -> str:
 
 
 def _unique_column_keys(columns: Sequence[str]) -> list[str]:
-    """Disambiguate duplicate column names for JSON row dictionaries."""
+    """Disambiguate duplicate column names for JSON row dictionaries without colliding."""
+    used: set[str] = set()
     counts: dict[str, int] = {}
     keys: list[str] = []
     for col in columns:
-        seen = counts.get(col, 0) + 1
-        counts[col] = seen
-        keys.append(col if seen == 1 else f"{col}_{seen}")
+        if col not in used:
+            used.add(col)
+            counts[col] = 1
+            keys.append(col)
+            continue
+        suffix = counts.get(col, 1) + 1
+        while f"{col}_{suffix}" in used:
+            suffix += 1
+        candidate = f"{col}_{suffix}"
+        used.add(candidate)
+        counts[col] = suffix
+        keys.append(candidate)
     return keys
 
 
