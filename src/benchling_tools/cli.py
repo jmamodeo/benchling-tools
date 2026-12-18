@@ -21,7 +21,16 @@ from typer.core import TyperGroup
 from . import __version__, audit, capacity, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
-from .commands import CLI_ONLY_ATTR, TOOL_ATTR, Call, Command, McpParam, declare, surface_text
+from .commands import (
+    CLI_ONLY_ATTR,
+    TOOL_ATTR,
+    Call,
+    Command,
+    McpParam,
+    declare,
+    mcp_integer,
+    surface_text,
+)
 from .credentials import build_environment, collect_status, login, login_fix_values, logout
 from .environment import (
     ENV_NAME,
@@ -2009,7 +2018,7 @@ _AUDIT_BEFORE_HELP = (
 
 
 @audit_app.command("list")
-@command(read_only=True)
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
 async def audit_list(
     call: Call,
     object: list[str] | None = typer.Option(None, "--object", help=_AUDIT_OBJECT_HELP),
@@ -2072,7 +2081,14 @@ async def audit_get(
 
 
 @audit_app.command("export")
-@command(read_only=False)
+@command(
+    read_only=False,
+    mcp_params={
+        "max_events": mcp_integer(
+            "Most records to write. If more match, nothing is written and an error is returned."
+        )
+    },
+)
 async def audit_export(
     call: Call,
     object: str = typer.Option(
