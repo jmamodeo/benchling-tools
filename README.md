@@ -80,6 +80,7 @@ Every command, the six change families, spec shapes, result uploads and attachme
 | `container get --location` | Read a container and its location path, from its well, box or plate up to the top location. Read-only. |
 | `results capacity` | Report each results table's used rows, known pending results, planned rows, and remaining room under Benchling's 1,000-row limit. Read-only. |
 | `results verify` | Diff a result upload plan, or with `--payload` the bulk-create body an SDK client sent, against the records Benchling holds. Read-only. |
+| `warehouse query` | Run one read-only `SELECT` or `WITH` SQL query against the environment's Benchling Data Warehouse (requires the optional `warehouse` extra and `warehouse login`). Read-only. |
 
 For example, resolve a handle with `benchling-tools users get HANDLE --env dev`, then use the returned ID with `benchling-tools entry list --creator USER_ID --folder lib_example --env dev`. Handles may also be passed directly to `--creator` or `--author`. To get the newest entry a user created, run `benchling-tools entry list --creator USER_ID --sort created-desc --limit 1 --env dev`.
 

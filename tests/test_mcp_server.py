@@ -46,6 +46,7 @@ READ_TOOLS = {
     "container_find",
     "container_schema_list",
     "changes_status",
+    "warehouse_query",
 }
 
 
@@ -1468,6 +1469,8 @@ CLI_ONLY_COMMANDS = {
     ("auth", "logout"),
     ("auth", "protect"),
     ("auth", "unprotect"),
+    ("warehouse", "login"),
+    ("warehouse", "logout"),
     ("skill", "path"),
     ("skill", "show"),
     ("mcp", "serve"),

@@ -11,7 +11,7 @@ from pydantic import ValidationError as ModelValidationError
 from .auth import AuthManager
 from .environment import ENV_NAME, EnvironmentConfigStore, invalid_environment_name, write_private
 from .errors import AuthenticationError, BenchlingAgentError, ValidationError
-from .keychain import Keychain, bind_login_fix
+from .keychain import Keychain, bind_login_fix, warehouse_keychain
 from .models import AuthMethod, Environment, explain_environment_error
 from .redact import redact_text, register_secret
 from .tls import verified_context
@@ -110,9 +110,17 @@ def login(
         keychain.require()
         if store.environments_path.exists():
             store.configured_names()
+        existing_warehouse = None
+        if store.environments_path.exists() and name in store.configured_names():
+            try:
+                existing_warehouse = store.resolve(name).warehouse
+            except BenchlingAgentError:
+                existing_warehouse = None
         if protected is None:
             protected = store.saved_protection(name)
-        environment = environment.model_copy(update={"protected": protected})
+        environment = environment.model_copy(
+            update={"protected": protected, "warehouse": existing_warehouse}
+        )
         _verify_token(environment, secret, http)
         previous_secret = keychain.get(name)
         previous_file = _read_file(store)
@@ -137,14 +145,17 @@ def logout(store: EnvironmentConfigStore, keychain: Keychain, name: str) -> None
     if not ENV_NAME.match(name):
         raise invalid_environment_name(name, available=names)
     keychain.require()
+    wh_keychain = warehouse_keychain(keychain._backend)
     present = name in names
     secret = keychain.get(name)
-    if not present and secret is None:
+    wh_secret = wh_keychain.get(name)
+    if not present and secret is None and wh_secret is None:
         raise ValidationError(
             f"Environment {name!r} is not configured.",
             details={"env": name, "available_envs": names},
         )
     keychain.delete(name)
+    wh_keychain.delete(name)
     if not present:
         return
     try:
@@ -152,6 +163,8 @@ def logout(store: EnvironmentConfigStore, keychain: Keychain, name: str) -> None
     except Exception:
         if secret is not None:
             keychain.set(name, secret)
+        if wh_secret is not None:
+            wh_keychain.set(name, wh_secret)
         raise
 
 
@@ -178,7 +191,9 @@ def collect_status(
     if not names:
         return StatusReport()
     keychain.require()
+    wh_keychain = warehouse_keychain(keychain._backend)
     secrets = {item: secret for item in names if (secret := keychain.get(item))}
+    wh_secrets = {item: secret for item in names if (secret := wh_keychain.get(item))}
     owns_http = http is None
     client = http or open_token_client()
     auth = AuthManager(secrets, http=client)
@@ -188,6 +203,19 @@ def collect_status(
             environment = store.resolve(item)
             row = auth.status(environment)
             row["protected"] = environment.protected
+            row["warehouse_configured"] = environment.warehouse is not None
+            if environment.warehouse is not None:
+                wh_info: dict[str, Any] = {
+                    "host": environment.warehouse.host,
+                    "port": environment.warehouse.port,
+                    "database": environment.warehouse.database,
+                    "username": environment.warehouse.username,
+                    "sslmode": environment.warehouse.sslmode,
+                    "password_present": bool(wh_secrets.get(item)),
+                }
+                if environment.warehouse.sslrootcert is not None:
+                    wh_info["sslrootcert"] = environment.warehouse.sslrootcert
+                row["warehouse"] = wh_info
             if check:
                 row["token_check"] = _token_check(auth, environment, bool(secrets.get(item)))
                 row["access_token_cached"] = auth.status(environment)["access_token_cached"]

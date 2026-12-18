@@ -24,6 +24,7 @@ from .errors import AuthenticationError
 from .redact import register_secret
 
 SERVICE_NAME = "benchlingtk"
+WAREHOUSE_SERVICE_NAME = "benchlingtk-warehouse"
 _SECRET_SERVICE_NAME = "org.freedesktop.secrets"
 _UNLOCK = "gnome-keyring-daemon --unlock --components=secrets"
 _PLACEHOLDER_ENV = "dev"
@@ -270,10 +271,13 @@ def _keychain_error(backend: object | None, exc: BaseException | None) -> Authen
 
 
 class Keychain:
-    """Read and write one environment's client secret."""
+    """Read and write one environment's secret in the OS keychain."""
 
-    def __init__(self, backend: _Backend | None = None) -> None:
+    def __init__(
+        self, backend: _Backend | None = None, *, service_name: str = SERVICE_NAME
+    ) -> None:
         self._backend = backend
+        self.service_name = service_name
 
     def backend(self) -> Any:
         """Return the injected backend, or the process-wide keyring backend."""
@@ -292,7 +296,7 @@ class Keychain:
         """Return the stored secret, or None when this environment has none."""
         self.require()
         try:
-            value = self.backend().get_password(SERVICE_NAME, env)
+            value = self.backend().get_password(self.service_name, env)
         except KeyringError as exc:
             raise _unavailable(exc) from exc
         if isinstance(value, str) and value:
@@ -305,7 +309,7 @@ class Keychain:
         self.require()
         register_secret(secret)
         try:
-            self.backend().set_password(SERVICE_NAME, env, secret)
+            self.backend().set_password(self.service_name, env, secret)
         except KeyringError as exc:
             raise _unavailable(exc) from exc
 
@@ -313,7 +317,7 @@ class Keychain:
         """Remove a client secret. Missing entries are not an error."""
         self.require()
         try:
-            self.backend().delete_password(SERVICE_NAME, env)
+            self.backend().delete_password(self.service_name, env)
         except PasswordDeleteError:
             return
         except KeyringError as exc:
@@ -322,3 +326,8 @@ class Keychain:
 
 def _unavailable(exc: KeyringError) -> AuthenticationError:
     return _keychain_error(None, exc)
+
+
+def warehouse_keychain(backend: _Backend | None = None) -> Keychain:
+    """Keychain handle for per-environment warehouse passwords."""
+    return Keychain(backend, service_name=WAREHOUSE_SERVICE_NAME)

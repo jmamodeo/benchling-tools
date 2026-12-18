@@ -420,3 +420,78 @@ async def test_results_verify_payload_replies_match(cli_reply, mcp_reply, fake, 
     )
     assert printed == replied
     assert fake.writes() == []
+
+
+async def test_warehouse_query_parity(cli_reply, pool, monkeypatch) -> None:
+    from benchling_tools.keychain import warehouse_keychain
+    from benchling_tools.models import WarehouseConfig
+
+    EnvironmentConfigStore().set_warehouse(
+        "sandbox",
+        WarehouseConfig(
+            host="postgres-warehouse.example.benchling.com",
+            username="wh_reader",
+            sslmode="verify-ca",
+        ),
+    )
+    warehouse_keychain().set("sandbox", "warehouse-parity-secret")
+
+    class _Cursor:
+        description = [("id",), ("name",)]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, sql: str) -> None:
+            return None
+
+        def fetchmany(self, size: int):
+            return [("etr_1", "Alpha"), ("etr_2", "Beta")][:size]
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+        def rollback(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "benchling_tools.warehouse._load_psycopg",
+        lambda: type("Psycopg", (), {"connect": staticmethod(lambda **kw: _Conn())})(),
+    )
+
+    pool._runtimes.clear()
+    server = build_mcp_server(pool)
+
+    for fmt in ("json", "csv"):
+        printed = await cli_reply(
+            "warehouse",
+            "query",
+            "--sql",
+            "SELECT id, name FROM entry$raw",
+            "--format",
+            fmt,
+            "--limit",
+            "1",
+        )
+        async with Client(server._mcp_server) as client:
+            res = await client.call_tool(
+                "warehouse_query",
+                {
+                    "env": "sandbox",
+                    "sql": "SELECT id, name FROM entry$raw",
+                    "format": fmt,
+                    "limit": 1,
+                },
+            )
+        assert res.isError is False
+        returned = res.structuredContent
+        assert printed == returned
+        assert printed["ok"] is True
+        assert printed["data"]["truncated"] is True

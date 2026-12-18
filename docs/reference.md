@@ -265,6 +265,41 @@ Assay-result columns are the result's scalar metadata plus one column per schema
 
 A results-table or unstructured-table cell is flattened the same way. A link or entity reference becomes its id in both JSON and CSV, so a results table and the assay results for the same record show the same value.
 
+### Benchling Warehouse SQL queries
+
+Install the optional PostgreSQL driver extra to use warehouse commands:
+
+```console
+pip install "benchling-tools[warehouse]"
+```
+
+Benchling Warehouse is a read-only PostgreSQL database that uses separate credentials created in Benchling Account Settings (not OAuth API client credentials). Save them per environment in the OS keychain (verified with `SELECT 1` over TLS before saving):
+
+```console
+printf '%s' "$BENCHLING_WAREHOUSE_PASSWORD" | benchling-tools warehouse login \
+  --env dev \
+  --host postgres-warehouse.your-tenant.benchling.com \
+  --username your-warehouse-user \
+  --sslmode verify-ca \
+  --password-stdin
+```
+
+Connections require TLS with `--sslmode verify-ca` (default) or `verify-full`. Set `--sslrootcert` or install the AWS RDS root CA bundle at `~/.postgresql/root.crt` (macOS/Linux) or `%APPDATA%\postgresql\root.crt` (Windows) as documented by Benchling. Remove saved warehouse credentials with `benchling-tools warehouse logout --env dev`.
+
+Run one read-only `SELECT` or `WITH` query and return JSON or CSV inside the standard envelope:
+
+```console
+benchling-tools warehouse query --sql "SELECT id, name FROM entry$raw" --limit 50 --timeout 30 --env dev
+benchling-tools warehouse query --sql-file query.sql --format csv --limit 500 --env dev
+```
+
+The MCP mirror is `warehouse_query` (read-only; takes `env`, `sql`, `format`, `limit`, and `timeout`).
+
+Known caveats:
+- Warehouse sync lags live Benchling data by up to 24 hours.
+- Pending results are excluded from warehouse result views.
+- Warehouse access requires separate warehouse credentials; do not assume an OAuth client-credentials app can connect to the warehouse.
+
 ### Preview and apply changes
 
 A change spec covers one existing-entry mutation, one new-entry creation, or one container mutation. Previewing only reads Benchling and creates a local immutable plan:
