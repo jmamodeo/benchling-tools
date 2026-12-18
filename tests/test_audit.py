@@ -722,3 +722,78 @@ async def test_mcp_audit_export_max_events_accepts_what_the_cli_accepts(
     assert _outcome(replied, "event_count") == _outcome(printed, "event_count")
     assert cli_path.exists() == mcp_path.exists()
     assert fake.writes() == []
+
+
+def _serve_audit_pages(runtime, pages: list) -> None:
+    """Answer V3 GET /audit-log/items with ``pages`` in order (the last one repeats)."""
+    original = runtime.service.api.request
+    state = {"n": 0}
+
+    async def wrapped(method, path, **kwargs):
+        if path == "/audit-log/items":
+            index = min(state["n"], len(pages) - 1)
+            state["n"] += 1
+            return pages[index]
+        return await original(method, path, **kwargs)
+
+    runtime.service.api.request = wrapped
+
+
+async def test_list_falsey_non_string_next_token_is_upstream_error(runtime, fake) -> None:
+    from benchling_tools.errors import UpstreamError
+
+    load(fake)
+    for bad in (0, False):
+        _serve_audit_pages(runtime, [{"items": HISTORY[:2], "nextToken": bad}])
+        with pytest.raises(UpstreamError, match="pagination token that is not a string"):
+            await audit.list_audit_log(runtime.service, objects=[ENTRY_ID], limit=2)
+    _serve_audit_pages(runtime, [{"items": HISTORY[:2], "nextToken": ""}])
+    page = await audit.list_audit_log(runtime.service, objects=[ENTRY_ID], limit=2)
+    assert page["next_token"] is None
+
+
+async def test_export_non_string_next_token_writes_nothing(runtime, fake, tmp_path) -> None:
+    from benchling_tools.errors import UpstreamError
+
+    load(fake)
+    for bad in (0, False, ["a"]):
+        _serve_audit_pages(
+            runtime,
+            [
+                {"items": HISTORY[:2], "nextToken": bad},
+                {"items": HISTORY[2:], "nextToken": None},
+            ],
+        )
+        path = tmp_path / "history.csv"
+        with pytest.raises(UpstreamError, match="pagination token that is not a string"):
+            await audit.export_history(
+                runtime.service, object_ref=ENTRY_ID, path=str(path), file_format="csv"
+            )
+        assert not path.exists()
+
+
+async def test_export_follows_pages_and_stops_on_repeated_token(runtime, fake, tmp_path) -> None:
+    from benchling_tools.errors import UpstreamError
+
+    load(fake)
+    entries = [r for r in HISTORY if r["itemId"] == ENTRY_ID]
+    _serve_audit_pages(
+        runtime,
+        [
+            {"items": entries[:1], "nextToken": "p2"},
+            {"items": entries[1:], "nextToken": None},
+        ],
+    )
+    out = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(tmp_path / "ok.csv"), file_format="csv"
+    )
+    assert out["event_count"] == len(entries)
+    _serve_audit_pages(runtime, [{"items": entries[:1], "nextToken": "p2"}])
+    with pytest.raises(UpstreamError, match="repeated pagination token"):
+        await audit.export_history(
+            runtime.service,
+            object_ref=ENTRY_ID,
+            path=str(tmp_path / "loop.csv"),
+            file_format="csv",
+        )
+    assert not (tmp_path / "loop.csv").exists()

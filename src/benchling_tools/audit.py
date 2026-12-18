@@ -18,7 +18,7 @@ import os
 import re
 import uuid
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -284,9 +284,10 @@ async def list_audit_log(
             "Benchling audit-log response has an unexpected shape",
             details={"path": LIST_PATH, "keys": sorted(payload)},
         )
-    token = payload.get("nextToken") or None
+    token = payload.get("nextToken")
     if token is not None and not isinstance(token, str):
         raise UpstreamError("Benchling returned a pagination token that is not a string")
+    token = token or None
     records = [normalize(item) for item in items]
     return {
         "items": records,
@@ -455,6 +456,43 @@ def _write(path: Path, payload: bytes, *, overwrite: bool) -> None:
         temporary.unlink(missing_ok=True)
 
 
+async def _audit_pages(
+    service: BenchlingService, query: dict[str, Any]
+) -> AsyncIterator[dict[str, Any]]:
+    """Yield audit-log records across nextToken pages, like ``BenchlingAPI.paginate``.
+
+    Unlike the shared pager, a nextToken that is present but not a string, such as
+    ``0`` or ``false``, is an upstream error rather than the end of the list, so a
+    malformed token cannot end the export early.
+    """
+    params = dict(query)
+    seen_tokens: set[str] = set()
+    while True:
+        payload = await service.api.request("GET", LIST_PATH, params=params)
+        items = payload.get("items")
+        if not isinstance(items, list):
+            raise UpstreamError(
+                "Benchling pagination response has an unexpected shape",
+                details={"path": LIST_PATH, "expected_key": "items", "keys": sorted(payload)},
+            )
+        for item in items:
+            if not isinstance(item, dict):
+                raise UpstreamError("Benchling returned a non-object list item")
+            yield item
+        token = payload.get("nextToken")
+        if token is None or token == "":
+            return
+        if not isinstance(token, str):
+            raise UpstreamError("Benchling returned a pagination token that is not a string")
+        if token in seen_tokens:
+            raise UpstreamError(
+                "Benchling returned a repeated pagination token",
+                details={"path": LIST_PATH},
+            )
+        seen_tokens.add(token)
+        params["nextToken"] = token
+
+
 async def export_history(
     service: BenchlingService,
     *,
@@ -503,7 +541,7 @@ async def export_history(
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
     try:
-        async for item in service.api.paginate(LIST_PATH, params=query):
+        async for item in _audit_pages(service, query):
             record = normalize(item)
             record_id = record.get("audit_log_id")
             if isinstance(record_id, str):
