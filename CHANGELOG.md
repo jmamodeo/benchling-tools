@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `export --kind results-table` (MCP `export`) takes `--entries ENTRY` (repeatable), `--folder FOLDER`, or `--project PROJECT` with `--modified-after`, `--modified-before`, or both, and writes every results table of those entries into one local JSON or CSV file. Each row starts with `entry_id`, `table_name`, and `table_id`. Tables with different columns share one column list, in the order the columns first appear, and a column a table does not have is empty. A table column named `entry_id`, `table_name`, or `table_id` is written as `entry_id__table`, `table_name__table`, or `table_id__table`. Each table is read the way `export --kind results-table --part strtbl_… --entry ENTRY` reads it. The summary has `kind` `results-tables` and adds `entry_count` and `table_count`; `source` names the selection, the entries, and each table with its row count. Date bounds follow the `entry list` rules and filter on the entry's modified time. Folder and project selections follow every entry-list page. The file stays in place unless `--overwrite` is set, and nothing is written to Benchling. Existing `export` calls without these options behave as before.
+
 ### Removed
 
 - **Breaking:** removed `benchling-tools issue draft` and the `issue` command group, and the MCP tool `issue_draft`, which built a bug report or feature request for this repository from structured fields. The `issues` module behind them is gone too. Scripts or agents that call the command or the tool need to stop using them.

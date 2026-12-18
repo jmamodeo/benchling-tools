@@ -1,0 +1,351 @@
+"""Export the results tables of several entries into one file, against the fake API."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import runtime_for
+from fake_benchling import ENTRY_ID, text_cell
+from mcp.shared.memory import create_connected_server_and_client_session as Client
+from typer.testing import CliRunner
+
+from benchling_tools import cli
+from benchling_tools.errors import NotFoundError, UpstreamError, ValidationError
+from benchling_tools.export import export_entries
+from benchling_tools.mcp_server import build_mcp_server
+
+SECOND = "etr_list4"
+THIRD = "etr_list3"
+
+
+def _note(table_id: str, name: str, schema_id: str = "assaysch_abc123") -> dict[str, Any]:
+    return {
+        "type": "results_table",
+        "apiId": table_id,
+        "name": name,
+        "assayResultSchemaId": schema_id,
+        "columns": [],
+    }
+
+
+def _install(fake) -> None:
+    """Three entries: the main one with one table, a second with two, a third with none."""
+    fake.add_results_table("docpart_rt1")
+    fake.parts.append(
+        {
+            "id": "docpart_rt1",
+            "__typename": "DocumentPartResultsTable",
+            "name": "Assay results",
+            "resultSchema": {"__typename": "ResultSchemaRef", "id": "assaysch_abc123"},
+        }
+    )
+    fake.entry_result_tables[ENTRY_ID] = [_note("strtbl_example", "Assay results")]
+    fake.add_entry(SECOND, "EXP-4", "Late note")
+    fake.add_rows_table(
+        "docpart_a",
+        "Plate A",
+        [{"name": "Ct"}, {"name": "Well"}],
+        [[text_cell("21"), text_cell("A1")], [text_cell("22"), text_cell("A2")]],
+        entry_id=SECOND,
+    )
+    fake.add_rows_table(
+        "docpart_b",
+        "Plate B",
+        [{"name": "Well"}, {"name": "entry_id"}],
+        [[text_cell("B1"), text_cell("x")]],
+        entry_id=SECOND,
+    )
+    parts = fake.other_entries[SECOND]["parts"]
+    parts[0]["apiId"] = "strtbl_a"
+    parts[1]["apiId"] = "strtbl_b"
+    fake.entry_result_tables[SECOND] = [
+        _note("strtbl_a", "Plate A"),
+        _note("strtbl_b", "Plate B"),
+    ]
+    fake.add_entry(THIRD, "EXP-3", "Third note")
+    fake.entry_result_tables[THIRD] = []
+
+
+async def _run(runtime, path: Path, **kwargs: Any) -> dict[str, Any]:
+    options: dict[str, Any] = {"kind": "results-table", "file_format": "json"}
+    options.update(kwargs)
+    return await export_entries(runtime.service, path=str(path), **options)
+
+
+def _rows(path: Path) -> list[dict[str, Any]]:
+    return json.loads(path.read_text(encoding="utf-8"))["rows"]
+
+
+async def test_list_of_entries_writes_one_file_with_entry_and_table_columns(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    path = tmp_path / "many.json"
+    summary = await _run(runtime, path, entries=[ENTRY_ID, "EXP-4", ENTRY_ID, THIRD])
+    assert summary["kind"] == "results-tables"
+    assert summary["entry_count"] == 3
+    assert summary["table_count"] == 3
+    assert summary["row_count"] == 6
+    assert summary["columns"] == [
+        "entry_id",
+        "table_name",
+        "table_id",
+        "Ct",
+        "Well",
+        "entry_id__table",
+    ]
+    assert summary["checksum"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert summary["source"]["selection"] == "entries"
+    assert summary["source"]["entry_ids"] == [ENTRY_ID, SECOND, THIRD]
+    assert [table["table_id"] for table in summary["source"]["tables"]] == [
+        "strtbl_example",
+        "strtbl_a",
+        "strtbl_b",
+    ]
+    rows = _rows(path)
+    assert rows[0]["entry_id"] == ENTRY_ID
+    assert rows[0]["table_name"] == "Assay results"
+    assert rows[0]["table_id"] == "strtbl_example"
+    assert rows[0]["Ct"] == 12
+    assert rows[0]["Well"] is None
+    assert rows[3] == {
+        "entry_id": SECOND,
+        "table_name": "Plate A",
+        "table_id": "strtbl_a",
+        "Ct": "21",
+        "Well": "A1",
+        "entry_id__table": None,
+    }
+    assert rows[5]["table_name"] == "Plate B"
+    assert rows[5]["entry_id__table"] == "x"
+    assert rows[5]["entry_id"] == SECOND
+    assert "rows" not in summary
+    assert fake.writes() == []
+
+    csv_path = tmp_path / "many.csv"
+    csv_summary = await _run(runtime, csv_path, file_format="csv", entries=[ENTRY_ID, SECOND])
+    lines = list(csv.reader(csv_path.read_text(encoding="utf-8").splitlines()))
+    assert lines[0] == csv_summary["columns"]
+    assert lines[4] == [SECOND, "Plate A", "strtbl_a", "21", "A1", ""]
+    assert csv_summary["row_count"] == 6
+
+
+async def test_folder_selection_follows_every_entry_page(runtime, fake, tmp_path) -> None:
+    _install(fake)
+    fake.entry_page_size = 1
+    path = tmp_path / "folder.json"
+    summary = await _run(runtime, path, folder="lib_abc123")
+    assert summary["source"]["selection"] == "folder"
+    assert summary["source"]["folder_id"] == "lib_abc123"
+    assert summary["source"]["entry_ids"] == [ENTRY_ID, SECOND]
+    pages = [call for call in fake.calls if call.path.endswith("/entries")]
+    assert len(pages) == 2
+    assert all(call.params["folderId"] == "lib_abc123" for call in pages)
+
+    narrowed = await _run(
+        runtime,
+        tmp_path / "folder2.json",
+        folder="lib_abc123",
+        modified_after="2026-10-01",
+    )
+    assert narrowed["source"]["entry_ids"] == [SECOND]
+    assert narrowed["source"]["modified_after"] == "2026-10-01"
+
+
+async def test_project_and_date_range_selection(runtime, fake, tmp_path) -> None:
+    _install(fake)
+    summary = await _run(
+        runtime,
+        tmp_path / "project.json",
+        project="src_abc123",
+        modified_after="2026-01-01",
+        modified_before="2026-12-31",
+    )
+    assert summary["source"]["selection"] == "project"
+    assert summary["source"]["project_id"] == "src_abc123"
+    assert summary["source"]["entry_ids"] == [ENTRY_ID, SECOND]
+
+
+async def test_selection_with_no_entries_writes_an_empty_export(runtime, fake, tmp_path) -> None:
+    _install(fake)
+    path = tmp_path / "empty.csv"
+    summary = await _run(runtime, path, file_format="csv", folder="lib_none")
+    assert summary["row_count"] == 0
+    assert summary["entry_count"] == 0
+    assert summary["columns"] == ["entry_id", "table_name", "table_id"]
+    assert path.read_text(encoding="utf-8") == "entry_id,table_name,table_id\n"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"entries": [ENTRY_ID], "folder": "lib_abc123"},
+        {"folder": "lib_abc123", "project": "src_abc123"},
+        {"project": "src_abc123"},
+        {"entries": [ENTRY_ID], "modified_after": "2026-01-01"},
+        {"entries": [ENTRY_ID], "part_id": "docpart_rt1"},
+        {"entries": [ENTRY_ID], "entry": ENTRY_ID},
+        {"entries": [ENTRY_ID], "schema_id": "assaysch_abc123"},
+        {"entries": [ENTRY_ID], "kind": "table"},
+        {"entries": "etr_x"},
+        {"entries": [""]},
+        {"entries": [ENTRY_ID], "file_format": "xml"},
+        {"folder": "lib_abc123", "modified_after": "yesterday"},
+        {
+            "folder": "lib_abc123",
+            "modified_after": "2026-02-01",
+            "modified_before": "2026-01-01",
+        },
+        {"modified_after": "2026-01-01"},
+    ],
+)
+async def test_bad_selection_is_rejected_before_any_request(
+    runtime, fake, tmp_path, kwargs
+) -> None:
+    with pytest.raises(ValidationError):
+        await _run(runtime, tmp_path / "bad.json", **kwargs)
+    assert fake.calls == []
+    assert not (tmp_path / "bad.json").exists()
+
+
+async def test_unknown_entry_fails_and_writes_nothing(runtime, fake, tmp_path) -> None:
+    _install(fake)
+    with pytest.raises(NotFoundError):
+        await _run(runtime, tmp_path / "missing.json", entries=[ENTRY_ID, "EXP-404"])
+    assert not (tmp_path / "missing.json").exists()
+
+
+async def test_existing_file_is_kept_unless_overwrite(runtime, fake, tmp_path) -> None:
+    _install(fake)
+    path = tmp_path / "keep.json"
+    path.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        await _run(runtime, path, entries=[ENTRY_ID])
+    assert path.read_text(encoding="utf-8") == "keep"
+    summary = await _run(runtime, path, entries=[ENTRY_ID], overwrite=True)
+    assert summary["row_count"] == 3
+
+
+@pytest.fixture
+def invoke(benchling_env, fake, monkeypatch):
+    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
+
+    def run(*args: str):
+        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
+        payload = json.loads(result.stdout) if result.stdout.strip() else {}
+        return result.exit_code, payload
+
+    return run
+
+
+def test_cli_export_entries_and_plain_export_are_unchanged(invoke, fake, tmp_path) -> None:
+    _install(fake)
+    path = tmp_path / "cli.json"
+    code, payload = invoke(
+        "export",
+        "--kind",
+        "results-table",
+        "--entries",
+        ENTRY_ID,
+        "--entries",
+        SECOND,
+        "--format",
+        "json",
+        "--output",
+        str(path),
+    )
+    assert code == 0, payload
+    assert payload["data"]["kind"] == "results-tables"
+    assert payload["data"]["entry_count"] == 2
+
+    single = tmp_path / "single.csv"
+    code, payload = invoke(
+        "export",
+        "--kind",
+        "results-table",
+        "--part",
+        "docpart_rt1",
+        "--format",
+        "csv",
+        "--output",
+        str(single),
+    )
+    assert code == 0
+    assert payload["data"]["kind"] == "results-table"
+    assert "entry_count" not in payload["data"]
+    assert single.read_text(encoding="utf-8").splitlines()[0] == "Ct"
+
+    code, payload = invoke(
+        "export",
+        "--kind",
+        "results-table",
+        "--project",
+        "src_abc123",
+        "--format",
+        "json",
+        "--output",
+        str(tmp_path / "nodate.json"),
+    )
+    assert code != 0
+    assert payload["error"]["code"] == "validation_error"
+
+
+async def test_mcp_export_accepts_entries(pool, fake, tmp_path) -> None:
+    _install(fake)
+    path = tmp_path / "mcp.json"
+    async with Client(build_mcp_server(pool)._mcp_server) as client:
+        tools = await client.list_tools()
+        export = next(tool for tool in tools.tools if tool.name == "export")
+        assert export.annotations is not None
+        assert export.annotations.readOnlyHint is False
+        for name in ("entries", "folder", "project", "modified_after", "modified_before"):
+            assert name in export.inputSchema["properties"]
+        result = await client.call_tool(
+            "export",
+            {
+                "env": "sandbox",
+                "kind": "results-table",
+                "output": str(path),
+                "format": "json",
+                "entries": [ENTRY_ID, SECOND],
+            },
+        )
+    assert result.isError is False
+    data = result.structuredContent["data"]
+    assert data["kind"] == "results-tables"
+    assert data["table_count"] == 3
+    assert fake.writes() == []
+
+
+async def test_table_without_a_name_and_assay_fallback_are_reported(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    # No V3 part matches strtbl_b, so it is read as assay results for its schema.
+    parts = fake.other_entries[SECOND]["parts"]
+    fake.other_entries[SECOND]["parts"] = [part for part in parts if part["id"] != "docpart_b"]
+    fake.add_rows_table("docpart_c", "Plate C", [{"name": "Ct"}], [], entry_id=SECOND)
+    fake.other_entries[SECOND]["parts"][-1]["apiId"] = "strtbl_c"
+    fake.entry_result_tables[SECOND].append(_note("strtbl_c", ""))
+    fake.entry_result_tables[SECOND][1]["name"] = None
+    summary = await _run(runtime, tmp_path / "fallback.json", entries=[SECOND])
+    tables = summary["source"]["tables"]
+    assert tables[1]["export_via"] == "assay_results"
+    assert tables[1]["table_name"] is None
+    assert tables[2]["table_id"] == "strtbl_c"
+    assert tables[2]["table_name"] == "Plate C"
+
+
+async def test_repeated_entry_page_token_stops_the_export(runtime, fake, tmp_path) -> None:
+    _install(fake)
+    fake.repeat_next_token = True
+    fake.entry_page_size = 1
+    with pytest.raises(UpstreamError):
+        await _run(runtime, tmp_path / "loop.json", folder="lib_abc123")
+    assert not (tmp_path / "loop.json").exists()
