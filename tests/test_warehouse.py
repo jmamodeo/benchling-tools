@@ -1331,3 +1331,12 @@ async def test_mcp_limit_and_timeout_accept_what_the_cli_accepts(
         )
     assert cli_outcome[0] is accepted
     assert mcp_outcome == cli_outcome
+
+
+async def test_mcp_warehouse_integer_schemas_say_integer() -> None:
+    tools = {
+        tool.name: tool for tool in await build_mcp_server(RuntimePool(runtimes={})).list_tools()
+    }
+    properties = tools["warehouse_query"].inputSchema["properties"]
+    for param in ("limit", "timeout"):
+        assert properties[param]["type"] == "integer", param
