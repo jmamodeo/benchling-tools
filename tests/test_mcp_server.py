@@ -39,6 +39,7 @@ READ_TOOLS = {
     "results_tables",
     "results_capacity",
     "results_rows",
+    "results_find",
     "results_pending",
     "results_verify",
     "results_diff",

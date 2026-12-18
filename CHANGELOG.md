@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Added `benchling-tools results find` and the MCP tool `results_find`. Given a result schema, optional `--where FIELD=VALUE` field conditions, and optional filters for created time, project, or creator, it returns the matching results grouped by entry, with pending results listed separately and marked. It answers which entries hold a given run or tube. Benchling has no server-side filter on a text field value, so it pages through the results with the filters the API supports and matches field values locally. The scan reads at most `--max-pages` pages per source (default 20) and says in `limit_note` when that cut it short. It reads only.
+
 ### Removed
 
 - **Breaking:** removed `benchling-tools issue draft` and the `issue` command group, and the MCP tool `issue_draft`, which built a bug report or feature request for this repository from structured fields. The `issues` module behind them is gone too. Scripts or agents that call the command or the tool need to stop using them.
