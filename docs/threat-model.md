@@ -55,8 +55,8 @@ An agent that can only call MCP tools is inside the tool boundary in the diagram
 Optional warehouse credentials are stored separately per environment: non-secret connection settings (`host`, `port`, `database`, `username`, `sslmode`, optional `sslrootcert`) in `environments.json` (mode `0600`) and the password in the OS keychain under service `benchlingtk-warehouse`. Passwords are never accepted as CLI arguments and are registered for redaction before use.
 
 `warehouse query` and `warehouse_query` enforce defense in depth:
-- Client-side SQL validation allows only a single `SELECT` or `WITH` statement and rejects multi-statement SQL and data-modifying, DDL, or session-control keywords.
-- Connections require TLS with `sslmode=verify-ca` or `verify-full`, pass `default_transaction_read_only=on` and `statement_timeout`, and execute inside `BEGIN TRANSACTION READ ONLY` followed by `ROLLBACK`.
+- Client-side SQL validation allows only a single `SELECT` or `WITH` statement and rejects multi-statement SQL and data-modifying, DDL, or session-control keywords. A `--` comment ends at a carriage return as well as a line feed, as it does in PostgreSQL.
+- Connections require TLS with `sslmode=verify-ca` or `verify-full`, disable GSSAPI encryption (`gssencmode=disable`) so it cannot replace TLS, pass `default_transaction_read_only=on` and `statement_timeout`, and execute inside `BEGIN TRANSACTION READ ONLY` followed by `ROLLBACK`.
 - Rows are bounded by `--limit` (default 100, maximum 10,000) and `--timeout` (default 30s, maximum 300s).
 
 ### What this does not do

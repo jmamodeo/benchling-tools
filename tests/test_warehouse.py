@@ -169,6 +169,35 @@ def test_validate_read_only_sql_rejects_unsafe_statements(bad_sql: str) -> None:
         validate_read_only_sql(bad_sql)
 
 
+@pytest.mark.parametrize(
+    "bad_sql",
+    [
+        "SELECT 1 -- comment\r; DROP TABLE t",
+        "SELECT 1 -- comment\rDROP TABLE t",
+        "SELECT set_config('default_transaction_read_only', 'off', false) -- x\r; "
+        "COMMIT; CREATE TABLE t (a int)",
+        "SELECT 1 -- comment\r;\rCOMMIT; DELETE FROM t",
+    ],
+)
+def test_validate_read_only_sql_treats_carriage_return_as_comment_end(bad_sql: str) -> None:
+    # PostgreSQL ends a "--" comment at CR as well as LF, so text after a bare CR
+    # is executed and must be checked like any other statement.
+    with pytest.raises(ValidationError):
+        validate_read_only_sql(bad_sql)
+
+
+def test_warehouse_connection_disables_gss_encryption() -> None:
+    configure_env("dev", "https://your-tenant.benchling.com", "client", SANDBOX_SECRET)
+    EnvironmentConfigStore().set_warehouse("dev", WarehouseConfig(host=WH_HOST, username=WH_USER))
+    warehouse_keychain().set("dev", WH_PASS)
+    captured, connector = _make_connector()
+    execute_warehouse_query(
+        EnvironmentConfigStore().resolve("dev"), sql="SELECT 1", connector=connector
+    )
+    assert captured[0]["gssencmode"] == "disable"
+    assert captured[0]["sslmode"] in {"verify-ca", "verify-full"}
+
+
 @pytest.mark.parametrize("bad_mode", ["disable", "allow", "prefer", "require"])
 def test_warehouse_config_rejects_weak_sslmode(bad_mode: str) -> None:
     configure_env("dev", "https://your-tenant.benchling.com", "client", SANDBOX_SECRET)

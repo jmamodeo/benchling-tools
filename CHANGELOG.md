@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format is based on
 
 - Added optional per-environment Benchling Data Warehouse credentials (`benchling-tools warehouse login` and `benchling-tools warehouse logout`), storing non-secret PostgreSQL connection settings in `environments.json` and the password in the OS keychain under service `benchlingtk-warehouse`.
 - Added read-only warehouse SQL querying via `benchling-tools warehouse query` and the matching read-only MCP tool `warehouse_query`, supporting `json` and `csv` output, a single `SELECT` or `WITH` statement check, read-only PostgreSQL sessions and transactions, mandatory TLS (`sslmode=verify-ca` or `verify-full`), row limits (default 100, max 10,000), and statement timeouts (default 30s, max 300s). Added the optional `warehouse` dependency extra (`psycopg[binary]`).
+- Fixed the warehouse SQL check so a `--` comment ends at a carriage return, as it does in PostgreSQL; before, text after a bare carriage return inside a comment could hide a second statement from the check. Warehouse connections now also pass `gssencmode=disable`, so GSSAPI encryption cannot be used in place of certificate-verified TLS.
 
 ### Removed
 

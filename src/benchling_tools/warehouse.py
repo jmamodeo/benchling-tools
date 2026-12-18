@@ -103,8 +103,10 @@ def _lex_sql(sql: str) -> list[tuple[str, str, int]]:
             continue
         # Line comment: -- ...
         if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            newline = sql.find("\n", i + 2)
-            i = n if newline == -1 else newline + 1
+            # PostgreSQL ends a line comment at LF or CR, so a bare CR can hide
+            # a second statement from a lexer that only looks for LF.
+            ends = [pos for pos in (sql.find("\n", i + 2), sql.find("\r", i + 2)) if pos != -1]
+            i = n if not ends else min(ends) + 1
             continue
         # Block comment (PostgreSQL allows nesting): /* ... */
         if ch == "/" and i + 1 < n and sql[i + 1] == "*":
@@ -333,6 +335,9 @@ def connect_warehouse(
         "user": config.username,
         "password": password,
         "sslmode": config.sslmode,
+        # Without this, libpq may use GSSAPI encryption instead of TLS, which
+        # skips the certificate checks that verify-ca and verify-full require.
+        "gssencmode": "disable",
         "connect_timeout": min(timeout_seconds, 30),
         "options": f"-c default_transaction_read_only=on -c statement_timeout={timeout_ms}",
         "autocommit": False,
