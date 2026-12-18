@@ -1121,3 +1121,151 @@ def test_warehouse_cli_stdin_crlf_and_noninteractive_partial_flags(
     )
     assert r_nonewline.exit_code == 0, r_nonewline.stdout
     assert warehouse_keychain().get("dev") == WH_PASS
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT E'ok'; DROP TABLE t",
+        'SELECT "col"; DELETE FROM t',
+        "SELECT $$ok$$; INSERT INTO t VALUES (1)",
+        "SELECT $$a$$; DROP TABLE t; SELECT $$b$$",
+        "-- first comment\nDROP TABLE t\n-- second comment",
+        "-- first comment\rDROP TABLE t\r-- second comment",
+        "SELECT * INTO evil FROM t;",
+        "SELECT 1;;",
+    ],
+)
+def test_validate_read_only_sql_catches_writes_after_quotes_comments_and_trailing_semicolon(
+    sql: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        validate_read_only_sql(sql)
+
+
+def test_warehouse_connection_safety_redaction_auth_errors_and_keychain(
+    tmp_path: Any,
+) -> None:
+    from benchling_tools.keychain import WAREHOUSE_SERVICE_NAME
+    from benchling_tools.warehouse import _is_auth_error, connect_warehouse
+
+    config = WarehouseConfig(host=WH_HOST, username=WH_USER, database="warehouse")
+    conn = FakeConnection(FakeCursor(description=[("ok",)], rows=[(1,)]))
+    calls, connector = _make_connector(conn)
+    connect_warehouse(config, WH_PASS, timeout_seconds=60, connector=connector)
+    assert calls[0]["autocommit"] is False
+    assert calls[0]["connect_timeout"] == 30
+    assert calls[0]["password"] == WH_PASS
+
+    # Connection error containing the password must redact it
+    secret_pw = "unique-redaction-secret-9981"
+
+    def failing_connector(**kwargs: Any) -> Any:
+        raise RuntimeError(f"failed with password={secret_pw}")
+
+    with pytest.raises(UpstreamError) as exc_info:
+        connect_warehouse(config, secret_pw, timeout_seconds=10, connector=failing_connector)
+    assert secret_pw not in str(exc_info.value)
+
+    # _is_auth_error matches class name and PostgreSQL auth error messages
+    class AuthenticationFailure(Exception):
+        pass
+
+    assert _is_auth_error(AuthenticationFailure("denied")) is True
+    assert _is_auth_error(RuntimeError("FATAL: authentication failed for user")) is True
+    assert _is_auth_error(RuntimeError("FATAL: no pg_hba.conf entry for host")) is True
+    assert _is_auth_error(RuntimeError("connection refused")) is False
+
+    # warehouse_keychain passes custom backend and WAREHOUSE_SERVICE_NAME
+    class DummyBackend:
+        priority = 1
+
+        def __init__(self) -> None:
+            self.data: dict[tuple[str, str], str] = {}
+
+        def get_password(self, service: str, key: str) -> str | None:
+            return self.data.get((service, key))
+
+        def set_password(self, service: str, key: str, value: str) -> None:
+            self.data[(service, key)] = value
+
+        def delete_password(self, service: str, key: str) -> None:
+            self.data.pop((service, key), None)
+
+    backend = DummyBackend()
+    kc = warehouse_keychain(backend)
+    kc.set("dev", "pw1")
+    assert backend.data[(WAREHOUSE_SERVICE_NAME, "dev")] == "pw1"
+
+
+def test_warehouse_query_exact_limit_timeout_columns_json_values_and_rollback(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from benchling_tools.warehouse import _json_value, _unique_column_keys
+
+    configure_env("dev", "https://sandbox.benchling.com")
+    store = EnvironmentConfigStore()
+
+    # Exact-limit rows -> truncated is False; statement_timeout uses exact ms; Column(name=...) works
+    cursor = FakeCursor(
+        description=[SimpleNamespace(name="col_a"), SimpleNamespace(name="col_a")],  # type: ignore[list-item]
+        rows=[(1, 2), (3, 4)],
+    )
+    conn = FakeConnection(cursor)
+    _, connector = _make_connector(conn)
+    warehouse_login(
+        store,
+        name="dev",
+        host=WH_HOST,
+        username=WH_USER,
+        password=WH_PASS,
+        timeout_seconds=12,
+        connector=connector,
+    )
+    assert "SET LOCAL statement_timeout = '12000ms'" in cursor.executed
+
+    cursor.executed.clear()
+    env = store.resolve("dev")
+    result = execute_warehouse_query(
+        env,
+        sql="SELECT 1, 2",
+        limit=2,
+        timeout_seconds=15,
+        connector=connector,
+    )
+    assert result["truncated"] is False
+    assert result["row_count"] == 2
+    assert result["columns"] == ["col_a", "col_a"]
+    assert list(result["rows"][0].keys()) == ["col_a", "col_a_2"]
+    assert "SET LOCAL statement_timeout = '15000ms'" in cursor.executed
+
+    # Three duplicate columns + pre-existing suffixed collision
+    assert _unique_column_keys(["id", "id", "id", "id_2"]) == ["id", "id_2", "id_3", "id_2_2"]
+
+    # _json_value converts nested list items
+    assert _json_value([Decimal("1.5"), date(2026, 1, 2)]) == ["1.5", "2026-01-02"]
+
+    # warehouse_login rollback restores previous environments.json when set_warehouse fails mid-write
+    original_bytes = store.environments_path.read_bytes()
+
+    def corrupt_and_fail(
+        self: EnvironmentConfigStore, name: str, wh: WarehouseConfig | None
+    ) -> Any:
+        self.environments_path.write_text("corrupted", encoding="utf-8")
+        raise OSError("disk full")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(EnvironmentConfigStore, "set_warehouse", corrupt_and_fail)
+        with pytest.raises(AuthenticationError):
+            warehouse_login(
+                store,
+                name="dev",
+                host=WH_HOST,
+                username=WH_USER,
+                password="new-password",
+                connector=connector,
+            )
+    assert store.environments_path.read_bytes() == original_bytes
+    assert warehouse_keychain().get("dev") == WH_PASS
