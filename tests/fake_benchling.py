@@ -302,6 +302,11 @@ def _v3_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _ref_id(value: Any) -> Any:
+    """The id of a V3 ref object, or the value itself when it is an id."""
+    return value.get("id") if isinstance(value, dict) else value
+
+
 def _result_schema_id(item: dict[str, Any]) -> str | None:
     """V2 ``schemaId`` or the V3 ``schema`` ref."""
     schema_id = item.get("schemaId")
@@ -377,6 +382,8 @@ class FakeBenchling:
         self.created_entries: dict[str, dict[str, Any]] = {}
         # Further synthetic entries, each with its own V3 parts (see add_entry).
         self.other_entries: dict[str, dict[str, Any]] = {}
+        # V2 results-table notes per entry id, for multi-entry reads.
+        self.entry_result_tables: dict[str, list[dict[str, Any]]] = {}
         self.parts: list[dict[str, Any]] = [
             {"id": "docpart_sec1", "__typename": "DocumentPartSection", "title": "Methods"},
             text_part(
@@ -2016,6 +2023,17 @@ class FakeBenchling:
         created = self.created_entries.get(entry_id)
         if created is not None:
             return 200, {"entry": deepcopy(created)}
+        if entry_id in self.entry_result_tables:
+            notes = deepcopy(self.entry_result_tables[entry_id])
+            return 200, {
+                "entry": {
+                    "id": entry_id,
+                    "folderId": "lib_abc123",
+                    "modifiedAt": "2026-01-01T00:00:00Z",
+                    "days": [{"notes": notes}],
+                    "webURL": entry_web_url(entry_id),
+                }
+            }
         result_tables = [
             {
                 "type": "results_table",
@@ -2230,6 +2248,23 @@ class FakeBenchling:
             items = [r for r in items if _result_entry_id(r) == call.params["entry.eq"]]
         if "schema.eq" in call.params:
             items = [r for r in items if _result_schema_id(r) == call.params["schema.eq"]]
+        created = {
+            "createdAt.gte": lambda a, b: a >= b,
+            "createdAt.lte": lambda a, b: a <= b,
+        }
+        for key, keep in created.items():
+            if key in call.params:
+                items = [r for r in items if keep(str(r.get("createdAt") or ""), call.params[key])]
+        if "project.eq" in call.params:
+            items = [
+                r
+                for r in items
+                if _ref_id(r.get("project")) == call.params["project.eq"]
+                or r.get("projectId") == call.params["project.eq"]
+            ]
+        if "creator.anyOf" in call.params:
+            wanted = call.params["creator.anyOf"].split(",")
+            items = [r for r in items if _ref_id(r.get("creator")) in wanted]
         return self._page(deepcopy(items), call, self.results_page_size)
 
     def _get_result(self, call: Call, result_id: str) -> tuple[int, dict[str, Any]]:

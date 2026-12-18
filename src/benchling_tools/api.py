@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import AsyncGenerator
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -23,6 +24,14 @@ from .errors import (
 from .models import Environment
 from .redact import redact_text
 from .tls import verified_context
+
+# Set only while the several-entry export runs. The shared pager otherwise
+# treats a falsey nextToken such as 0 as the end of the list. A context
+# variable keeps that stricter check inside the export's own task, so a
+# concurrent MCP call on the same client is unchanged.
+strict_pagination_tokens: ContextVar[bool] = ContextVar(
+    "benchling_tools_strict_pagination_tokens", default=False
+)
 
 
 class APIPayload(dict[str, Any]):
@@ -145,6 +154,11 @@ class BenchlingAPI:
                 if max_items is not None and yielded >= max_items:
                     return
             token = payload.get("nextToken")
+            if strict_pagination_tokens.get() and token is not None and not isinstance(token, str):
+                raise UpstreamError(
+                    "Benchling returned a pagination token that is not a string",
+                    details={"path": path},
+                )
             if not token:
                 return
             if token in seen_tokens:

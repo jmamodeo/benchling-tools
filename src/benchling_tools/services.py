@@ -2215,6 +2215,28 @@ class BenchlingService:
             return folder.get("projectId")
         return None
 
+    @staticmethod
+    def _check_entry_structure(entry: dict[str, Any]) -> None:
+        """Reject a V2 entry whose days or notes are null or not lists of objects.
+
+        A missing ``days`` or ``notes`` still reads as empty, as before. A null or
+        non-list ``days`` or ``notes``, or a day or note that is not an object, would
+        otherwise be read as no tables or fail with an internal error.
+        """
+        days = entry.get("days", [])
+        if not isinstance(days, list) or any(not isinstance(day, dict) for day in days):
+            raise UpstreamError(
+                "Benchling returned an unexpected entry structure",
+                details={"entry_id": entry.get("id")},
+            )
+        for day in days:
+            notes = day.get("notes", [])
+            if not isinstance(notes, list) or any(not isinstance(note, dict) for note in notes):
+                raise UpstreamError(
+                    "Benchling returned an unexpected entry structure",
+                    details={"entry_id": entry.get("id")},
+                )
+
     def _result_tables_from_entry(self, entry: dict[str, Any]) -> list[dict[str, Any]]:
         tables = []
         seen: set[str] = set()
@@ -2240,7 +2262,11 @@ class BenchlingService:
         return tables
 
     async def list_result_tables(
-        self, reference: str, *, name_prefix: str | None = None
+        self,
+        reference: str,
+        *,
+        name_prefix: str | None = None,
+        strict_structure: bool = False,
     ) -> dict[str, Any]:
         """List the V2 Results tables embedded in an entry, with its project ID.
 
@@ -2251,6 +2277,8 @@ class BenchlingService:
         entry = self._v2_object(
             await self.api.request("GET", f"/entries/{resolved['entry_id']}", version=2), "entry"
         )
+        if strict_structure:
+            self._check_entry_structure(entry)
         items = self._result_tables_from_entry(entry)
         if name_prefix is not None:
             if not isinstance(name_prefix, str) or not name_prefix:
@@ -2410,10 +2438,18 @@ class BenchlingService:
         if cursor:
             params = {**params, "nextToken": cursor}
         payload = await self.api.request("GET", "/result/items", params=params)
-        return {
+        page: dict[str, Any] = {
             "items": payload.get("items", []),
             "next_token": payload.get("nextToken") or None,
         }
+        # A 200 reply with no `items` key is not an empty page. Callers that must
+        # not treat it as one can check this flag; the default stays an empty list.
+        if "items" not in payload:
+            page["items_missing"] = True
+        # ``next_token`` turns any falsey value into None. Callers that must not read a
+        # malformed token as the end of the list can check the value as returned.
+        page["raw_next_token"] = payload.get("nextToken")
+        return page
 
     async def list_all_results(
         self,
