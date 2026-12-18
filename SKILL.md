@@ -359,6 +359,20 @@ Use the toolkit for every read, write, export and check. Use a browser only to s
 
 In the browser, never sign, archive, delete, share or send for review. Never edit templates, schemas or settings, and never accept results in an entry you were not asked to work in.
 
+## Benchling Warehouse SQL queries
+
+Optional read-only PostgreSQL access to a tenant's Benchling Data Warehouse is available when the optional `warehouse` extra is installed (`pip install "benchling-tools[warehouse]"`) and warehouse credentials have been saved for an environment.
+
+- Benchling Warehouse uses separate PostgreSQL credentials created in Benchling Account Settings, not the API OAuth client credentials. Save them in the OS keychain from a terminal with `benchling-tools warehouse login --env NAME`, and remove them with `benchling-tools warehouse logout --env NAME`. Never pass a warehouse password as a command-line argument.
+- Run one read-only `SELECT` or `WITH` query with `warehouse query` (MCP tool `warehouse_query`). Multi-statement SQL and write/DDL/session keywords are rejected, the session and transaction are read-only, TLS is required (`sslmode=verify-ca` or `verify-full`), and both a row limit (default 100, max 10,000) and a statement timeout (default 30s, max 300s) are enforced. Output format is `json` or `csv`.
+- Caveats: Warehouse data can lag behind live Benchling data by up to 24 hours, pending results are excluded from warehouse result views, and Warehouse access requires separate warehouse credentials. Do not assume an OAuth client-credentials app can authenticate to the Warehouse.
+
+```console
+benchling-tools warehouse login --env NAME --host postgres-warehouse.your-tenant.benchling.com --username WAREHOUSE_USER
+benchling-tools warehouse query --sql "SELECT id, name FROM entry$raw LIMIT 10" --format json --env NAME
+benchling-tools warehouse query --sql-file query.sql --format csv --limit 500 --timeout 60 --env NAME
+```
+
 ## Reading this skill from an install
 
 `uv tool install benchling-tools` (or `uvx benchling-tools`) installs this file as `share/benchling-tools/SKILL.md` under the tool environment's prefix. These commands find it, or the repository copy in a source checkout, and never contact Benchling. `skill path` prints the absolute path and `skill show` prints the Markdown. If the file is missing, they print a `not_found` envelope:
@@ -379,7 +393,7 @@ The MCP tools are the CLI commands, one to one, generated from the same declarat
 - The tool name is the command path joined with `_`, with `-` also turned into `_`: `entry bulk-get` is `entry_bulk_get`, `changes apply` is `changes_apply`.
 - Each argument or option is an argument with the parameter name from `--help`: `--part-offset` is `part_offset`, `--confirm-env` is `confirm_env`, and `--env` is `env`.
 - Defaults, limits, and help text are the CLI's. Each tool description ends with its write class: reads only, writes a local file or plan, or writes to Benchling.
-- `auth login`, `auth logout`, `auth protect`, `auth unprotect`, `skill path`, `skill show`, and `mcp serve` have no tool. Options that only make sense in a terminal have no argument: `changes plan --spec` and `--spec-json` (the tool's `spec` is the JSON object itself).
+- `auth login`, `auth logout`, `auth protect`, `auth unprotect`, `warehouse login`, `warehouse logout`, `skill path`, `skill show`, and `mcp serve` have no tool. Options that only make sense in a terminal have no argument: `changes plan --spec` and `--spec-json` (the tool's `spec` is the JSON object itself).
 
 Reads, `export`, and `changes_plan` work when the server was started as:
 
@@ -395,4 +409,4 @@ benchling-tools mcp serve --allow-writes ENV
 
 Do not add `--allow-writes` unless the person asked to allow writes for that environment. `export` takes `kind`, `output`, `format`, and optional `part_id`, `entry`, and `schema_id`. It returns the same summary as the CLI and writes a local file only. `changes_export` takes `plan_id`, `output`, and optional `force`, and writes a self-contained portable plan bundle locally. `changes_apply` for entry creation returns the new entry ID and `web_url`; for results uploads it returns `web_url` and `next_step`: relay it to the user so they can accept pending results. `changes_plan` takes `env`, an optional `entry`, `family` (`entry`, `document`, `table`, `fields`, `results`, or `containers`), and `spec` (a JSON object with the same shapes as the `--spec` file, including table-specific result `batches`). Omit `entry` for entry and container plans. `changes_status` accepts a plan ID or portable plan file/bundle, plus `wait` and `timeout` to poll result tasks, and does not need `--allow-writes`. `results_pending` takes one of `entry`, `plan_id`, `result_ids`, or `schema_id` with `created_after`; `results_pending` and `results_verify` accept an applied result plan ID or portable plan file/bundle, read pushed results back including pending ones, and do not need `--allow-writes`.
 
-Tools for this workflow: `auth_status`, `doctor`, `entry_list`, `schema_list`, `schema_find`, `entry_resolve`, `entry_inspect`, `entry_get`, `entry_bulk_get`, `folder_get`, `users_list`, `users_get`, `template_get`, `template_list`, `entry_fields_get`, `section_get`, `part_get`, `table_get`, `schema_get`, `container_get`, `container_find`, `container_schema_list`, `results_list`, `results_get`, `blob_get`, `blob_download`, `results_tables`, `results_capacity`, `results_rows`, `results_pending`, `results_verify`, `results_diff`, `export`, `changes_plan`, `changes_apply`, `changes_export`, `changes_status`. Only `auth_status` takes no environment.
+Tools for this workflow: `auth_status`, `doctor`, `entry_list`, `schema_list`, `schema_find`, `entry_resolve`, `entry_inspect`, `entry_get`, `entry_bulk_get`, `folder_get`, `users_list`, `users_get`, `template_get`, `template_list`, `entry_fields_get`, `section_get`, `part_get`, `table_get`, `schema_get`, `container_get`, `container_find`, `container_schema_list`, `results_list`, `results_get`, `blob_get`, `blob_download`, `results_tables`, `results_capacity`, `results_rows`, `results_pending`, `results_verify`, `results_diff`, `export`, `changes_plan`, `changes_apply`, `changes_export`, `changes_status`, `warehouse_query`. Only `auth_status` takes no environment.

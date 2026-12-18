@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Added optional per-environment Benchling Data Warehouse credentials (`benchling-tools warehouse login` and `benchling-tools warehouse logout`), storing non-secret PostgreSQL connection settings in `environments.json` and the password in the OS keychain under service `benchlingtk-warehouse`.
+- Added read-only warehouse SQL querying via `benchling-tools warehouse query` and the matching read-only MCP tool `warehouse_query`, supporting `json` and `csv` output, a single `SELECT` or `WITH` statement check, read-only PostgreSQL sessions and transactions, mandatory TLS (`sslmode=verify-ca` or `verify-full`), row limits (default 100, max 10,000), and statement timeouts (default 30s, max 300s). Added the optional `warehouse` dependency extra (`psycopg[binary]`).
+
 ### Removed
 
 - **Breaking:** removed `benchling-tools issue draft` and the `issue` command group, and the MCP tool `issue_draft`, which built a bug report or feature request for this repository from structured fields. The `issues` module behind them is gone too. Scripts or agents that call the command or the tool need to stop using them.

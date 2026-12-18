@@ -134,6 +134,74 @@ def _tenant_url_message(msg: str) -> str:
     return "Invalid tenant URL. Expected https://host, a bare host, or a host ending in /api/v2 or /api/v3."
 
 
+ALLOWED_WAREHOUSE_SSLMODES = frozenset({"verify-ca", "verify-full"})
+
+
+class WarehouseConfig(BaseModel):
+    """Non-secret PostgreSQL connection settings for an environment's Benchling Warehouse."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    host: str
+    port: int = Field(default=5432, ge=1, le=65535)
+    database: str = "warehouse"
+    username: str
+    sslmode: Literal["verify-ca", "verify-full"] = "verify-ca"
+    sslrootcert: str | None = None
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("Warehouse host is required")
+        if any(character in text for character in " \t\r\n\x00"):
+            raise ValueError("Warehouse host must not contain whitespace or control characters")
+        if "://" in text or "@" in text or "/" in text or "?" in text or "#" in text:
+            raise ValueError(
+                "Warehouse host must be a bare hostname without scheme, credentials, or path"
+            )
+        return text
+
+    @field_validator("database")
+    @classmethod
+    def validate_database(cls, value: str) -> str:
+        text = value.strip()
+        if not text or any(character in text for character in "\r\n\x00"):
+            raise ValueError("Warehouse database name is invalid")
+        return text
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        text = value.strip()
+        if not text or any(character in text for character in "\r\n\x00"):
+            raise ValueError("Warehouse username is invalid")
+        return text
+
+    @field_validator("sslmode", mode="before")
+    @classmethod
+    def normalize_sslmode(cls, value: object) -> object:
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text not in ALLOWED_WAREHOUSE_SSLMODES:
+                raise ValueError("sslmode must be verify-ca or verify-full")
+            return text
+        return value
+
+    @field_validator("sslrootcert")
+    @classmethod
+    def validate_sslrootcert(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        if any(character in text for character in "\r\n\x00"):
+            raise ValueError("Warehouse sslrootcert path is invalid")
+        return text
+
+
 class Environment(BaseModel):
     """A named tenant configuration; holds no secrets, only the tenant URL and auth method."""
 
@@ -144,6 +212,7 @@ class Environment(BaseModel):
     auth_method: AuthMethod
     client_id: str | None = None
     protected: bool = False
+    warehouse: WarehouseConfig | None = None
 
     @field_validator("tenant_url", mode="before")
     @classmethod

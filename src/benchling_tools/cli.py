@@ -47,6 +47,19 @@ from .runtime import Runtime
 from .services import part_content
 from .skill import find_skill_md
 from .stale import annotate_rows, check_result_tables
+from .warehouse import (
+    DEFAULT_ROW_LIMIT,
+    DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_WAREHOUSE_DATABASE,
+    DEFAULT_WAREHOUSE_PORT,
+    DEFAULT_WAREHOUSE_SSLMODE,
+    MAX_ROW_LIMIT,
+    MAX_TIMEOUT_SECONDS,
+    build_warehouse_config,
+    execute_warehouse_query,
+    warehouse_login,
+    warehouse_logout,
+)
 
 # Typer may vendor click, so take click's exception classes from one typer exports.
 _CLICK_USAGE_ERROR: Any = typer.BadParameter.__mro__[1]
@@ -176,6 +189,7 @@ results_app = typer.Typer(help="Read result records and results-table rows.")
 blob_app = typer.Typer(help="Read blob or attachment metadata and download files.")
 container_app = typer.Typer(help="Read and search inventory containers.")
 container_schema_app = typer.Typer(help="List container schemas.")
+warehouse_app = typer.Typer(help="Configure and run read-only Benchling Warehouse SQL queries.")
 changes_app = typer.Typer(help="Preview and explicitly apply safe changes.")
 mcp_app = typer.Typer(help="Run the local MCP server.")
 skill_app = typer.Typer(help="Locate and print the SKILL.md installed with this package.")
@@ -194,6 +208,7 @@ app.add_typer(results_app, name="results")
 app.add_typer(blob_app, name="blob")
 app.add_typer(container_app, name="container")
 container_app.add_typer(container_schema_app, name="schema")
+app.add_typer(warehouse_app, name="warehouse")
 app.add_typer(changes_app, name="changes")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(skill_app, name="skill")
@@ -2364,6 +2379,264 @@ def _skill_path() -> Path:
     except BenchlingAgentError as exc:
         _emit(Envelope.failure(exc))
         raise typer.Exit(int(exc.exit_code)) from None
+
+
+def _noninteractive_warehouse_login_error(
+    *, host: bool, username: bool, password: bool
+) -> ValidationError:
+    flags: list[str] = []
+    if host:
+        flags.append("--host")
+    if username:
+        flags.append("--username")
+    if password:
+        flags.append("--password-stdin")
+    if len(flags) == 1:
+        listed = flags[0]
+    elif len(flags) == 2:
+        listed = f"{flags[0]} and {flags[1]}"
+    else:
+        listed = ", ".join(flags[:-1]) + ", and " + flags[-1]
+    return ValidationError(
+        f"No terminal is available to prompt for warehouse login. Pass {listed}.",
+        details={"missing_flags": flags},
+    )
+
+
+def _read_warehouse_password(password_stdin: bool) -> str:
+    """Read the warehouse password from stdin or a hidden prompt. Never from argv."""
+    if password_stdin:
+        value = sys.stdin.read()
+        if value.endswith("\r\n"):
+            value = value[:-2]
+        elif value.endswith("\n"):
+            value = value[:-1]
+        if value.strip() == "":
+            raise ValidationError("No warehouse password was received on stdin")
+        return value
+    try:
+        password = getpass.getpass("Warehouse password (not echoed): ")
+    except EOFError as exc:
+        raise ValidationError("Warehouse password is required") from exc
+    if password == "":
+        raise ValidationError("Warehouse password is required")
+    return password
+
+
+def _read_sql_file(path: str) -> str:
+    """Read UTF-8 SQL from a file path, or stdin for '-'."""
+    try:
+        return sys.stdin.read() if path == "-" else Path(path).read_text("utf-8")
+    except OSError as exc:
+        raise ValidationError(
+            "Could not read SQL file",
+            details={"path": path, "reason": redact_text(str(exc))},
+        ) from exc
+
+
+@warehouse_app.command("login")
+@cli_only("Reads a warehouse password; only a person at a terminal logs in.")
+def warehouse_auth_login(
+    env: str | None = typer.Option(
+        None, "--env", "-e", help="Configured environment name to attach warehouse credentials to."
+    ),
+    host: str | None = typer.Option(
+        None,
+        "--host",
+        help="Benchling Warehouse PostgreSQL hostname (for example, postgres-warehouse.example.benchling.com).",
+    ),
+    port: int = typer.Option(
+        DEFAULT_WAREHOUSE_PORT,
+        "--port",
+        min=1,
+        max=65535,
+        help="PostgreSQL port.",
+    ),
+    database: str = typer.Option(
+        DEFAULT_WAREHOUSE_DATABASE,
+        "--database",
+        help="PostgreSQL database name.",
+    ),
+    username: str | None = typer.Option(
+        None,
+        "--username",
+        help="Warehouse username from Benchling Account Settings.",
+    ),
+    sslmode: str = typer.Option(
+        DEFAULT_WAREHOUSE_SSLMODE,
+        "--sslmode",
+        help="TLS verification mode: verify-ca or verify-full.",
+    ),
+    sslrootcert: str | None = typer.Option(
+        None,
+        "--sslrootcert",
+        help="Optional path to a CA certificate bundle (such as ~/.postgresql/root.crt).",
+    ),
+    password_stdin: bool = typer.Option(
+        False,
+        "--password-stdin",
+        help="Read the warehouse password from stdin. It is never accepted as an argument.",
+    ),
+) -> None:
+    """Save verified Benchling Warehouse credentials for one configured environment.
+
+    Benchling Warehouse uses separate PostgreSQL credentials created in Account Settings,
+    not API OAuth client credentials. The password is stored in the OS keychain and never
+    accepted as a command-line argument. Connections require TLS with sslmode=verify-ca
+    or verify-full and are verified with a read-only SELECT 1 before anything is saved.
+    """
+    store = EnvironmentConfigStore()
+    try:
+        name = _require_env_name(env, store)
+        environment = store.resolve(name)
+        host_value = _blank_to_none(host)
+        user_value = _blank_to_none(username)
+        cert_value = _blank_to_none(sslrootcert)
+        missing_host = host_value is None
+        missing_user = user_value is None
+        missing_password = not password_stdin
+        if (missing_host or missing_user or missing_password) and not _prompts_available(
+            secret_on_stdin=password_stdin
+        ):
+            raise _noninteractive_warehouse_login_error(
+                host=missing_host, username=missing_user, password=missing_password
+            )
+        use_terminal = password_stdin or not _stdin_is_tty()
+        if missing_host:
+            host_value = _prompt("Warehouse host", tty=use_terminal)
+        if missing_user:
+            user_value = _prompt("Warehouse username", tty=use_terminal)
+        assert host_value is not None and user_value is not None
+        build_warehouse_config(
+            env=name,
+            host=host_value,
+            port=port,
+            database=database,
+            username=user_value,
+            sslmode=sslmode,
+            sslrootcert=cert_value,
+        )
+        password = _read_warehouse_password(password_stdin)
+        saved = warehouse_login(
+            store,
+            name=name,
+            host=host_value,
+            port=port,
+            database=database,
+            username=user_value,
+            password=password,
+            sslmode=sslmode,
+            sslrootcert=cert_value,
+        )
+    except BenchlingAgentError as exc:
+        _auth_failure(exc)
+    payload: dict[str, Any] = {
+        "env": environment.name,
+        "host": saved.host,
+        "port": saved.port,
+        "database": saved.database,
+        "username": saved.username,
+        "sslmode": saved.sslmode,
+        "credential_source": "keyring",
+        "saved": True,
+    }
+    if saved.sslrootcert is not None:
+        payload["sslrootcert"] = saved.sslrootcert
+    _emit(
+        Envelope.success(
+            payload,
+            env=environment.name,
+            tenant_url=environment.base_url,
+        )
+    )
+
+
+@warehouse_app.command("logout")
+@cli_only("Deletes saved warehouse credentials; a person decides that.")
+def warehouse_auth_logout(
+    env: str | None = typer.Option(
+        None, "--env", "-e", help="Environment name whose warehouse credentials to remove."
+    ),
+) -> None:
+    """Remove saved warehouse settings and keychain password for one environment."""
+    store = EnvironmentConfigStore()
+    try:
+        name = _require_env_name(env, store)
+        environment = store.resolve(name)
+        warehouse_logout(store, name=name)
+    except BenchlingAgentError as exc:
+        _auth_failure(exc)
+    _emit(
+        Envelope.success(
+            {"env": environment.name, "removed": True},
+            env=environment.name,
+            tenant_url=environment.base_url,
+        )
+    )
+
+
+@warehouse_app.command("query")
+@command(read_only=True, cli_only=("sql_file",))
+async def warehouse_query(
+    call: Call,
+    sql: str | None = typer.Option(
+        None,
+        "--sql",
+        help="Single read-only SELECT or WITH SQL query.",
+    ),
+    sql_file: str | None = typer.Option(
+        None,
+        "--sql-file",
+        help="Path to a UTF-8 file containing one read-only SELECT or WITH SQL query, or '-' for stdin.",
+    ),
+    format: str = typer.Option(
+        "json",
+        "--format",
+        help="Result format: json or csv.",
+    ),
+    limit: int = typer.Option(
+        DEFAULT_ROW_LIMIT,
+        "--limit",
+        min=1,
+        max=MAX_ROW_LIMIT,
+        help="Maximum number of rows to return.",
+    ),
+    timeout: int = typer.Option(
+        DEFAULT_TIMEOUT_SECONDS,
+        "--timeout",
+        min=1,
+        max=MAX_TIMEOUT_SECONDS,
+        help="Statement timeout in seconds.",
+    ),
+) -> dict[str, Any]:
+    """Run one read-only SQL query against the environment's Benchling Data Warehouse.
+
+    Allows only a single SELECT or WITH statement, enforces a read-only PostgreSQL
+    session and transaction, requires TLS (sslmode=verify-ca or verify-full), and
+    applies both a row limit and a statement timeout.
+
+    Caveats: Warehouse data can lag behind live Benchling data by up to 24 hours,
+    pending results are excluded from warehouse result views, and Warehouse access
+    requires separate warehouse credentials saved with `benchling-tools warehouse login`.
+    """
+    if sql is not None and sql_file is not None:
+        raise ValidationError("Provide either --sql or --sql-file, not both")
+    if sql_file is not None:
+        query_text = _read_sql_file(sql_file)
+    elif sql is not None:
+        query_text = sql
+    else:
+        raise ValidationError(
+            "sql is required" if call.surface == "mcp" else "Provide --sql or --sql-file"
+        )
+    return await asyncio.to_thread(
+        execute_warehouse_query,
+        call.runtime.environment,
+        sql=query_text,
+        output_format=format,
+        limit=limit,
+        timeout_seconds=timeout,
+    )
 
 
 @skill_app.command("path")

@@ -16,7 +16,7 @@ from pydantic import ValidationError as ModelValidationError
 
 from .config import ConfigStore
 from .errors import ValidationError
-from .models import AuthMethod, Environment, explain_environment_error
+from .models import AuthMethod, Environment, WarehouseConfig, explain_environment_error
 
 ENV_NAME = re.compile(r"^[a-z][a-z0-9]{0,31}$")
 ENV_NAME_RULE = "use lowercase letters and digits, starting with a letter, at most 32 characters"
@@ -167,11 +167,14 @@ class EnvironmentConfigStore(ConfigStore):
         if not environment.client_id:
             raise ValidationError("Client ID is required", details={"env": environment.name})
         records = self._records() if self.environments_path.exists() else {}
-        records[environment.name] = {
+        record: dict[str, Any] = {
             "tenant_url": environment.base_url,
             "client_id": environment.client_id,
             "protected": environment.protected,
         }
+        if environment.warehouse is not None:
+            record["warehouse"] = environment.warehouse.model_dump(mode="json", exclude_none=True)
+        records[environment.name] = record
         self._write(records)
 
     def saved_protection(self, name: str) -> bool:
@@ -190,6 +193,12 @@ class EnvironmentConfigStore(ConfigStore):
     def set_protected(self, name: str, protected: bool) -> Environment:
         """Mark or unmark one saved environment as protected and return the updated record."""
         environment = self.resolve(name).model_copy(update={"protected": protected})
+        self.upsert(environment)
+        return environment
+
+    def set_warehouse(self, name: str, warehouse: WarehouseConfig | None) -> Environment:
+        """Save or clear non-secret warehouse settings for one environment."""
+        environment = self.resolve(name).model_copy(update={"warehouse": warehouse})
         self.upsert(environment)
         return environment
 
@@ -251,6 +260,21 @@ class EnvironmentConfigStore(ConfigStore):
                 "/api/v2 or /api/v3.",
                 details={"env": name, "field": "tenant_url"},
             )
+        raw_warehouse = record.get("warehouse")
+        warehouse: WarehouseConfig | None = None
+        if raw_warehouse is not None:
+            if not isinstance(raw_warehouse, dict):
+                raise ValidationError(
+                    "Invalid warehouse configuration in environments.json",
+                    details={"env": name, "field": "warehouse"},
+                )
+            try:
+                warehouse = WarehouseConfig.model_validate(raw_warehouse)
+            except ModelValidationError as exc:
+                raise ValidationError(
+                    "Invalid warehouse configuration in environments.json",
+                    details={"env": name, "field": "warehouse"},
+                ) from exc
         try:
             environment = Environment.model_validate(
                 {
@@ -259,6 +283,7 @@ class EnvironmentConfigStore(ConfigStore):
                     "client_id": client_id,
                     "auth_method": AuthMethod.CLIENT_CREDENTIALS,
                     "protected": protected,
+                    "warehouse": warehouse,
                 }
             )
         except ModelValidationError as exc:
