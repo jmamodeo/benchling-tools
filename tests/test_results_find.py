@@ -1,19 +1,13 @@
-"""results find: results of one schema matched by field value, grouped by entry."""
+"""results_find: results of one schema matched by field value, grouped by entry."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID
-from mcp.shared.memory import create_connected_server_and_client_session as Client
-from typer.testing import CliRunner
 
-from benchling_tools import cli
 from benchling_tools.errors import NotFoundError, UpstreamError, ValidationError
-from benchling_tools.mcp_server import build_mcp_server
 from benchling_tools.results_find import find_results
 
 SCHEMA = "assaysch_abc123"
@@ -485,63 +479,19 @@ async def test_bad_input_is_a_validation_error(runtime, fake, kwargs) -> None:
         await find_results(runtime.service, **kwargs)
 
 
-def test_cli_prints_grouped_json(benchling_env, fake, monkeypatch) -> None:
+async def test_mcp_results_find_groups_entries_and_pending(invoke, fake) -> None:
     setup(fake)
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-    output = CliRunner().invoke(
-        cli.app,
-        [
-            "results",
-            "find",
-            "--schema",
-            SCHEMA,
-            "--where",
-            "Processing run=RUN-7",
-            "--env",
-            "sandbox",
-        ],
-    )
-    assert output.exit_code == 0, output.output
-    data = json.loads(output.stdout)["data"]
+    reply = await invoke("results_find", schema=SCHEMA, where=["Processing run=RUN-7"])
+    assert reply["ok"] is True, reply
+    data = reply["data"]
     assert data["entry_count"] == 2 and data["pending_count"] == 1
+    assert fake.writes() == []
 
 
-def test_cli_requires_schema(benchling_env) -> None:
-    output = CliRunner().invoke(cli.app, ["results", "find", "--env", "sandbox"])
-    assert output.exit_code != 0
-
-
-async def test_mcp_tool_matches_cli(benchling_env, fake, monkeypatch) -> None:
-    setup(fake)
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-    from benchling_tools.runtime import RuntimePool
-
-    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
-    async with Client(build_mcp_server(pool)._mcp_server) as client:
-        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        assert "results_find" in tools
-        assert tools["results_find"].annotations.readOnlyHint is True
-        reply = await client.call_tool(
-            "results_find",
-            {"env": "sandbox", "schema": SCHEMA, "where": ["Processing run=RUN-7"]},
-        )
-    data = json.loads(reply.content[0].text)["data"]
-    cli_reply = await asyncio.to_thread(
-        lambda: CliRunner().invoke(
-            cli.app,
-            [
-                "results",
-                "find",
-                "--schema",
-                SCHEMA,
-                "--where",
-                "Processing run=RUN-7",
-                "--env",
-                "sandbox",
-            ],
-        )
-    )
-    assert data == json.loads(cli_reply.stdout)["data"]
+async def test_mcp_results_find_requires_schema(client, fake) -> None:
+    reply = await client.call_tool("results_find", {})
+    assert reply.isError is True
+    assert fake.calls == []
 
 
 def v2_pending(v2_id: str, v3_id: str | None, run: str, **extra: object) -> dict:
@@ -775,7 +725,7 @@ async def test_where_edge_cases_equals_empty_repeated_case_and_non_strings(runti
     )
     fake.results = [rec]
 
-    # Value containing '=', empty value, numeric/bool values, repeated matching --where
+    # Value containing '=', empty value, numeric/bool values, repeated matching where
     found = await find_results(
         runtime.service,
         schema=SCHEMA,
@@ -794,7 +744,7 @@ async def test_where_edge_cases_equals_empty_repeated_case_and_non_strings(runti
     wrong_case = await find_results(runtime.service, schema=SCHEMA, where=["Processing run=run-eq"])
     assert wrong_case["matched"] == 0
 
-    # Contradictory repeated --where on same field matches nothing
+    # Contradictory repeated where on same field matches nothing
     contradiction = await find_results(
         runtime.service,
         schema=SCHEMA,
@@ -981,59 +931,28 @@ async def test_results_find_max_pages_limit_cursor_padding_schema_kind_and_schem
     assert seen_kinds == ["result"]
 
 
-async def _mcp_max_pages(pool, value: object) -> tuple[bool, object]:
-    """Call results_find over MCP; return (accepted, max_pages used or None)."""
-    async with Client(build_mcp_server(pool)._mcp_server) as client:
-        reply = await client.call_tool(
-            "results_find", {"env": "sandbox", "schema": SCHEMA, "max_pages": value}
-        )
-    if reply.structuredContent is None:
-        return False, None
-    body = reply.structuredContent
-    return bool(body["ok"]), body["data"]["max_pages"] if body["ok"] else None
-
-
-def _cli_max_pages(value: str) -> tuple[bool, object]:
-    output = CliRunner().invoke(
-        cli.app,
-        ["results", "find", "--schema", SCHEMA, "--max-pages", value, "--env", "sandbox"],
-    )
-    body = json.loads(output.stdout)
-    return bool(body["ok"]), body["data"]["max_pages"] if body["ok"] else None
-
-
 @pytest.mark.parametrize(
-    ("cli_text", "mcp_value", "accepted", "used"),
+    ("value", "expected"),
     [
-        ("1", 1, True, 1),
-        ("1_0", "1_0", True, 10),
-        ("+2", "+2", True, 2),
-        ("٢", "٢", True, 2),
-        ("true", True, False, None),
-        ("false", False, False, None),
-        ("5.0", 5.0, False, None),
-        ("5.0", "5.0", False, None),
-        ("1e1", "1e1", False, None),
+        (1, 1),
+        ("1_0", 10),
+        ("+2", 2),
+        ("٢", 2),
+        (True, None),
+        (False, None),
+        (5.0, None),
+        ("5.0", None),
+        ("1e1", None),
     ],
 )
-async def test_mcp_max_pages_accepts_what_the_cli_accepts(
-    benchling_env,
-    fake,
-    monkeypatch,
-    cli_text: str,
-    mcp_value: object,
-    accepted: bool,
-    used: object,
-) -> None:
-    from benchling_tools.runtime import RuntimePool
-
+async def test_mcp_max_pages_requires_an_integer(client, fake, value, expected) -> None:
     setup(fake)
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
-    cli_result = await asyncio.to_thread(_cli_max_pages, cli_text)
-    mcp_result = await _mcp_max_pages(pool, mcp_value)
-    assert cli_result == (accepted, used)
-    assert mcp_result == cli_result
+    reply = await client.call_tool("results_find", {"schema": SCHEMA, "max_pages": value})
+    if expected is None:
+        assert reply.isError or reply.structuredContent["error"]["code"] == "validation_error"
+        assert fake.calls == []
+    else:
+        assert reply.structuredContent["data"]["max_pages"] == expected
     assert fake.writes() == []
 
 
@@ -1199,10 +1118,9 @@ async def test_older_results_list_still_reads_a_missing_items_key_as_empty(runti
     assert page["items"] == []
 
 
-async def test_mcp_max_pages_schema_says_integer(runtime, fake) -> None:
-    from benchling_tools.runtime import RuntimePool
-
-    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
-    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
-    schema = tools["results_find"].inputSchema["properties"]["max_pages"]
-    assert schema["type"] == "integer"
+async def test_mcp_results_find_schema(client) -> None:
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    tool = tools["results_find"]
+    assert tool.annotations.readOnlyHint is True
+    assert "schema" in tool.inputSchema["required"]
+    assert tool.inputSchema["properties"]["max_pages"]["type"] == "integer"

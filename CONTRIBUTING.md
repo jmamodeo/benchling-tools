@@ -19,11 +19,9 @@ uv run ruff check .      # must pass; use --fix for mechanical fixes
 uv run mypy              # must pass; strict-ish config in pyproject.toml
 ```
 
-Add or update tests for behavior you change. Tests must stay offline and use mocked HTTP.
+Add or update tests for behavior you change. Keep them offline and credential-free. Exercise the MCP tools, client, services and planner against the stateful fake API in `tests/fake_benchling.py`. When a tool changes, update its schema, examples and discovery tests. Use one tenant per server and isolate local plan state between tests.
 
-The test suite is fully offline and needs no credentials. It runs the real client, services, planner, CLI and MCP server against a stateful in-process fake of the Benchling API (`tests/fake_benchling.py`).
-
-CI enforces a 96% branch coverage floor, tests native keyrings on macOS and Windows, builds the sdist and wheel, runs `twine check`, and smoke-tests the built wheel. CI installs `skills-ref` 0.1.1 and runs its `agentskills validate` command on this directory.
+CI enforces a 96% coverage floor with branch coverage enabled, builds the sdist and wheel, runs `twine check`, and checks the installed stdio server without credentials (handshake, tool discovery, diagnostics and skill resource). It validates `SKILL.md` with `agentskills validate`.
 
 ## OpenAPI drift check
 
@@ -42,23 +40,17 @@ uv run python scripts/check_openapi_drift.py --spec-file path/to/openapi.yaml
 
 Unit tests for the script use fixture specs and do not download anything.
 
-## Opt-in sandbox exercise
+## Offline demo
 
-Offline tests never require credentials. For a live sandbox, run `benchling-tools auth login --env dev` in your own terminal first. The exercise below then creates a plan, pauses for a browser edit to invalidate it, verifies the conflict, and applies and verifies one selected-cell update. Add `--restore` to preview and explicitly restore the original input afterward.
+Run the [MCP transcript](docs/demo.md) with synthetic fixtures. No live tenant or app is needed.
 
 ```console
-uv run python scripts/sandbox_exercise.py \
-  --env dev \
-  --entry etr_REPLACE_ME \
-  --table-part docpart_REPLACE_ME \
-  --row 0 --column 1 \
-  --value cli-sandbox-check \
-  --restore
+uv run python scripts/demo.py
 ```
 
 ## Issues
 
-Use the bug or feature form. Both ask what you tried, the expected and actual behaviour, the version and command or MCP tool, a description, a proposed solution, and at least one Benchling documentation link (docs.benchling.com, help.benchling.com, or the API reference) with the quoted line that shows the solution is possible.
+Use the bug or feature form. Include the package version, MCP tool, what you tried, expected and actual behaviour, and a proposed solution with a supporting Benchling documentation link and quotation.
 
 ## Pull requests
 
@@ -66,15 +58,15 @@ Use the bug or feature form. Both ask what you tried, the expected and actual be
 - Describe what changed and why; link related issues.
 - Update the README, docs, and `CHANGELOG.md` (under "Unreleased") when behavior changes.
 - CI (ruff format and lint, mypy, pytest with coverage on Python 3.11–3.13, `agentskills validate` for `SKILL.md`, and the package build) must pass.
-- Preserve the safety model: preview-then-apply, version preconditions, read-only MCP by default.
+- Preserve the safety model: preview before apply, tenant and stale checks, single-use journals and no automatic write retries.
 
 ## Merging
 
-Changes land through pull requests from feature branches and are squash-merged once CI passes. Releases and PyPI publishes are cut from `main` by the maintainer, as described under Releasing.
+I squash-merge focused pull requests from feature branches once CI passes.
 
 ## Releasing
 
-Only the maintainer releases. Set the same version in `src/benchling_tools/__init__.py`, `CITATION.cff`, and `SKILL.md`, move the `CHANGELOG.md` entries under the new version, and merge that pull request. Then publish a GitHub release from `main` whose tag is `v` plus the version. The `Publish to PyPI` workflow builds the package and uploads it with PyPI trusted publishing (GitHub environment `pypi`); no token is stored in the repository.
+I handle releases from `main`. In a release pull request I set the same version in `src/benchling_tools/__init__.py`, `CITATION.cff` and `SKILL.md`, and move the `CHANGELOG.md` entries under that version. After merging, I publish a GitHub release tagged `v` plus the version. The `Publish to PyPI` workflow builds the package and uploads it with PyPI trusted publishing (GitHub environment `pypi`); no token is stored in the repository.
 
 ## No secrets or real tenant data
 

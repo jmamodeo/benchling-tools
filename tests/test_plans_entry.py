@@ -64,7 +64,7 @@ async def test_entry_plan_reads_and_previews_then_creates_entry_once(runtime, fa
 
 
 async def test_entry_plan_rejects_entry_reference(runtime) -> None:
-    with pytest.raises(ValidationError, match="must not specify --entry"):
+    with pytest.raises(ValidationError, match="must not specify entry"):
         await runtime.planner.plan("etr_abc123", "entry", REQUEST)
 
 

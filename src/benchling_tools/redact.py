@@ -1,16 +1,10 @@
-"""Remove client secrets and access tokens from user-visible output.
-
-Values shorter than 8 characters are not tracked. Benchling client secrets and
-access tokens are longer than that, and shorter strings collide with ordinary
-words such as an environment name.
-"""
+"""Remove client secrets and access tokens from user-visible output."""
 
 from __future__ import annotations
 
 import threading
 from typing import Any
 
-_MIN_LENGTH = 8
 _SENSITIVE_KEYS = frozenset(
     {"access_token", "authorization", "client_secret", "id_token", "refresh_token"}
 )
@@ -20,17 +14,11 @@ _secrets: set[str] = set()
 
 
 def register_secret(value: object) -> None:
-    """Remember a secret so later output can be scrubbed. Short values are ignored."""
-    if not isinstance(value, str) or len(value) < _MIN_LENGTH:
+    """Remember a secret so later output can be scrubbed."""
+    if not isinstance(value, str) or not value.strip():
         return
     with _lock:
         _secrets.add(value)
-
-
-def registered_secrets() -> tuple[str, ...]:
-    """Return the secrets tracked so far, for checks that must refuse rather than scrub."""
-    with _lock:
-        return tuple(_secrets)
 
 
 def clear_registered_secrets() -> None:

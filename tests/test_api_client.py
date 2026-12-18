@@ -132,7 +132,7 @@ async def test_request_targets_versioned_base_with_auth_and_early_access_headers
     await api.request("GET", "/entry/etr_abc123", early_access=False)
     first, second, third = calls
     assert str(first.url) == "https://tenant.benchling.com/api/v3/entry/etr_abc123?a=1"
-    assert first.headers["Authorization"] == "Bearer token"
+    assert first.headers["Authorization"] == "Bearer mock-access-token"
     assert first.headers["EARLY-ACCESS"] == "true"
     assert second.url.path == "/api/v2/entries" and "EARLY-ACCESS" not in second.headers
     assert "EARLY-ACCESS" not in third.headers
@@ -168,7 +168,6 @@ async def test_method_not_allowed_is_reported_as_api_drift() -> None:
     assert caught.value.code == "api_drift"
     assert caught.value.details["status"] == 405
     assert caught.value.details["allow"] == "GET, HEAD, OPTIONS"
-    assert int(caught.value.exit_code) == 7
 
 
 async def test_non_json_error_body_is_truncated_into_details() -> None:
@@ -219,7 +218,7 @@ async def test_paginate_rejects_malformed_pages(payload, message) -> None:
 
 async def test_owned_http_client_is_closed_but_injected_one_is_not() -> None:
     environment = make_environment()
-    auth = AuthManager({environment.name: "secret"})
+    auth = AuthManager("test-client-secret")
     owned = BenchlingAPI(environment, auth)
     await owned.close()
     assert owned.http.is_closed

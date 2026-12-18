@@ -96,12 +96,7 @@ class PlanRepository:
                 plan = ChangePlan.model_validate(value)
         except ModelValidationError as exc:
             raise ValidationError("Invalid change plan file") from exc
-        if checksum_for(plan.model_dump(mode="json")) != plan.checksum:
-            raise ValidationError(
-                "Change plan checksum does not match; the plan cannot be applied",
-                details={"plan_id": plan.id},
-            )
-        self._validate_id(plan.id)
+        self._verify_plan(plan)
         if journal is not None and journal.plan_id != plan.id:
             raise ValidationError("Change journal does not match the plan")
         return plan, journal
@@ -120,7 +115,7 @@ class PlanRepository:
         if path.exists() and not path.is_file():
             raise ValidationError("Export path is not a file")
         if path.exists() and not force:
-            raise ValidationError("Refusing to overwrite an existing file without --force")
+            raise ValidationError("Refusing to overwrite an existing file without force")
         plan = self.load_plan(plan_id)
         journal = self.load_journal(plan_id)
         bundle = {
@@ -142,7 +137,7 @@ class PlanRepository:
             else:
                 os.link(temporary, path)
         except FileExistsError as exc:
-            raise ValidationError("Refusing to overwrite an existing file without --force") from exc
+            raise ValidationError("Refusing to overwrite an existing file without force") from exc
         except OSError as exc:
             raise ValidationError("Could not write plan bundle") from exc
         finally:
@@ -167,12 +162,21 @@ class PlanRepository:
 
     def _load_plan_path(self, path: Path, plan_id: str) -> ChangePlan:
         plan = ChangePlan.model_validate_json(path.read_text("utf-8"))
+        self._verify_plan(plan)
+        if plan.id != plan_id:
+            raise ValidationError("Change plan ID does not match its file")
+        return plan
+
+    def _verify_plan(self, plan: ChangePlan) -> None:
+        """Check local and portable plans before looking up a journal or acting on them."""
+        self._validate_id(plan.id)
         if checksum_for(plan.model_dump(mode="json")) != plan.checksum:
             raise ValidationError(
                 "Change plan checksum does not match; the plan cannot be applied",
-                details={"plan_id": plan_id},
+                details={"plan_id": plan.id},
             )
-        return plan
+        if plan.tenant_url != self.config.tenant_url:
+            raise ValidationError("Plan belongs to a different tenant")
 
     def load_journal(self, plan_id: str) -> ChangeJournal:
         """Load a plan's journal, or a fresh pending one if none was written yet."""

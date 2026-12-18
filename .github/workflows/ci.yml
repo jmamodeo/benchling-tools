@@ -27,40 +27,6 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=96
 
-  native-keyring:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            backend: keyring.backends.macOS.Keyring
-          - os: windows-latest
-            backend: keyring.backends.Windows.WinVaultKeyring
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv python install 3.12
-      - run: uv sync --locked --extra dev --python 3.12
-      - name: Create temporary macOS keychain
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          keychain_pass=$(openssl rand -hex 24)
-          security create-keychain -p "$keychain_pass" "$RUNNER_TEMP/benchling-tools-test.keychain"
-          security list-keychains -d user -s "$RUNNER_TEMP/benchling-tools-test.keychain"
-          security default-keychain -d user -s "$RUNNER_TEMP/benchling-tools-test.keychain"
-          security unlock-keychain -p "$keychain_pass" "$RUNNER_TEMP/benchling-tools-test.keychain"
-      - name: Exercise native keyring
-        env:
-          BENCHLING_TOOLS_NATIVE_KEYRING_TEST: "1"
-          PYTHON_KEYRING_BACKEND: ${{ matrix.backend }}
-        run: uv run pytest tests/test_native_keyring.py
-      - name: Delete temporary macOS keychain
-        if: always() && runner.os == 'macOS'
-        shell: bash
-        run: security delete-keychain "$RUNNER_TEMP/benchling-tools-test.keychain" || true
-
   skill:
     runs-on: ubuntu-latest
     steps:
@@ -82,16 +48,7 @@ jobs:
         run: uv build
       - name: Check package metadata
         run: uvx twine==6.2.0 check --strict dist/*
-      - name: Smoke-test the built wheel
-        run: |
-          uv venv --python 3.12 /tmp/wheel-venv
-          uv pip install --python /tmp/wheel-venv/bin/python dist/*.whl
-          /tmp/wheel-venv/bin/benchling-tools --version
-          test -s /tmp/wheel-venv/share/benchling-tools/SKILL.md
-          cmp /tmp/wheel-venv/share/benchling-tools/SKILL.md SKILL.md
-          test "$(/tmp/wheel-venv/bin/benchling-tools skill path)" = /tmp/wheel-venv/share/benchling-tools/SKILL.md
-          /tmp/wheel-venv/bin/benchling-tools skill show | cmp - SKILL.md
-      - name: Check SKILL.md in the built wheel
+      - name: Check the wheel, installed MCP stdio server and skill resource
         env:
           BENCHLING_TOOLS_WHEEL_DIR: dist
         run: uv run --extra dev pytest -m wheel tests/test_skill_package.py

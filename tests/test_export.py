@@ -10,12 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID, TABLE_PART, TENANT, text_cell
-from mcp.shared.memory import create_connected_server_and_client_session as Client
-from typer.testing import CliRunner
 
-from benchling_tools import cli
 from benchling_tools.errors import NotFoundError, UpstreamError, ValidationError
 from benchling_tools.export import (
     _assay_columns,
@@ -24,7 +20,6 @@ from benchling_tools.export import (
     _table_row,
     export_dataset,
 )
-from benchling_tools.mcp_server import build_mcp_server
 
 SUMMARY_KEYS = {
     "kind",
@@ -950,7 +945,7 @@ async def test_listed_table_id_without_a_resolution_is_a_validation_error(
         )
     assert caught.value.details["id_namespace"] == "v2_structured_table"
     assert caught.value.details["expected_id_namespace"] == "v3_document_part"
-    assert "results tables" in str(caught.value)
+    assert "results_tables" in str(caught.value)
     assert fake.calls == []
     assert not missing.exists()
 
@@ -1370,172 +1365,73 @@ def test_cell_and_field_helpers_cover_empty_values() -> None:
     assert mapped["Tube"] is None
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str, env: str | None = "sandbox"):
-        suffix = ["--env", env] if env else []
-        result = CliRunner().invoke(cli.app, [*args, *suffix])
-        payload = json.loads(result.stdout) if result.stdout.strip() else {}
-        return result.exit_code, payload, result
-
-    return run
-
-
-def test_cli_export_uses_the_envelope_and_exit_codes(invoke, fake, tmp_path) -> None:
+async def test_mcp_table_export_summary_and_errors(invoke, fake, tmp_path) -> None:
     path = tmp_path / "table.csv"
-    code, payload, _ = invoke(
-        "export",
-        "--kind",
-        "table",
-        "--part",
-        TABLE_PART,
-        "--format",
-        "CSV",
-        "--output",
-        str(path),
+    payload = await invoke(
+        "export", kind="table", part_id=TABLE_PART, format="CSV", output=str(path)
     )
-    assert code == 0
     assert payload["ok"] is True and payload["error"] is None
     assert payload["schema_version"] == "1.0"
-    assert payload["meta"]["env"] == "sandbox"
     assert payload["meta"]["tenant_url"] == TENANT
     assert payload["data"]["row_count"] == 3
     assert payload["data"]["checksum"] == _sha256(path)
     assert "=SUM(A1:A2)" not in json.dumps(payload)
-    assert fake.writes() == []
 
-    code, refused, _ = invoke(
-        "export",
-        "--kind",
-        "table",
-        "--part",
-        TABLE_PART,
-        "--format",
-        "csv",
-        "--output",
-        str(path),
+    refused = await invoke(
+        "export", kind="table", part_id=TABLE_PART, format="csv", output=str(path)
     )
-    assert code == 2
     assert refused["ok"] is False and refused["data"] is None
     assert refused["error"]["code"] == "validation_error"
     assert path.read_text(encoding="utf-8").splitlines()[1] == "A,1"
 
     missing = tmp_path / "missing.csv"
-    code, not_found, _ = invoke(
-        "export",
-        "--kind",
-        "table",
-        "--part",
-        "docpart_missing",
-        "--format",
-        "csv",
-        "--output",
-        str(missing),
+    not_found = await invoke(
+        "export", kind="table", part_id="docpart_missing", format="csv", output=str(missing)
     )
-    assert code == 4
     assert not_found["error"]["code"] == "not_found"
     assert not missing.exists()
-
-    code, validation, _ = invoke(
-        "export",
-        "--kind",
-        "table",
-        "--part",
-        TABLE_PART,
-        "--format",
-        "csv",
-        "--output",
-        str(tmp_path / "no-env.csv"),
-        env=None,
-    )
-    assert code == 2
-    assert validation["error"]["code"] == "validation_error"
+    assert fake.writes() == []
 
 
-def test_cli_export_rejects_a_listed_table_id_without_entry(invoke, fake, tmp_path) -> None:
+async def test_mcp_export_rejects_a_listed_table_id_without_entry(invoke, fake, tmp_path) -> None:
     path = tmp_path / "listed.csv"
-    code, payload, _ = invoke(
-        "export",
-        "--kind",
-        "results-table",
-        "--part",
-        "strtbl_example",
-        "--format",
-        "csv",
-        "--output",
-        str(path),
+    payload = await invoke(
+        "export", kind="results-table", part_id="strtbl_example", format="csv", output=str(path)
     )
-    assert code == 2
     assert payload["error"]["code"] == "validation_error"
     assert payload["error"]["details"]["id_namespace"] == "v2_structured_table"
     assert payload["error"]["details"]["expected_id_namespace"] == "v3_document_part"
-    assert "results tables" in payload["error"]["message"]
-    assert "entry inspect" in payload["error"]["message"]
+    assert "results_tables" in payload["error"]["message"]
+    assert "entry_inspect" in payload["error"]["message"]
     assert not path.exists()
     assert fake.calls == []
 
 
-def test_cli_export_help_names_the_part_id_namespaces() -> None:
-    result = CliRunner().invoke(cli.app, ["export", "--help"])
-    assert result.exit_code == 0
-    assert "v3_document_part" in result.stdout
-    assert "v2_structured_table" in result.stdout
-    assert "entry inspect" in result.stdout
-    assert "results tables" in result.stdout
-
-
-class _Session:
-    def __init__(self, server) -> None:
-        self.server = server
-
-    async def call_tool(self, name, arguments):
-        async with Client(self.server._mcp_server) as active:
-            return await active.call_tool(name, arguments)
+async def test_mcp_export_describes_the_part_id_namespaces(client) -> None:
+    export = next(tool for tool in (await client.list_tools()).tools if tool.name == "export")
+    description = export.inputSchema["properties"]["part_id"]["description"]
+    for term in ("v3_document_part", "v2_structured_table", "entry_inspect", "results_tables"):
+        assert term in description
 
 
 async def test_mcp_export_returns_a_summary_and_does_not_write_remotely(
-    pool, fake, tmp_path
+    invoke, fake, tmp_path
 ) -> None:
-    session = _Session(build_mcp_server(pool))
     path = tmp_path / "assay.json"
-    result = await session.call_tool(
-        "export",
-        {
-            "env": "sandbox",
-            "kind": "assay-results",
-            "output": str(path),
-            "format": "json",
-            "entry": ENTRY_ID,
-        },
+    payload = await invoke(
+        "export", kind="assay-results", output=str(path), format="json", entry=ENTRY_ID
     )
-    assert result.isError is False
-    payload = result.structuredContent
     assert payload["ok"] is True
-    assert payload["meta"]["env"] == "sandbox"
     assert payload["data"]["row_count"] == 3
     assert payload["data"]["columns"] == ["id", "entryId", "schemaId"]
     assert "result_1" not in json.dumps(payload["data"])
     assert json.loads(path.read_text(encoding="utf-8"))["rows"][0]["id"] == "result_1"
-    assert fake.writes() == []
 
-    blocked = await session.call_tool(
-        "export",
-        {"env": "sandbox", "kind": "nope", "output": str(tmp_path / "no.json"), "format": "json"},
-    )
-    assert blocked.isError is False
-    assert blocked.structuredContent["error"]["code"] == "validation_error"
+    blocked = await invoke("export", kind="nope", output=str(tmp_path / "no.json"), format="json")
+    assert blocked["error"]["code"] == "validation_error"
     assert not (tmp_path / "no.json").exists()
 
-    existing = await session.call_tool(
-        "export",
-        {
-            "env": "sandbox",
-            "kind": "assay-results",
-            "output": str(path),
-            "format": "json",
-        },
-    )
-    assert existing.structuredContent["error"]["code"] == "validation_error"
+    existing = await invoke("export", kind="assay-results", output=str(path), format="json")
+    assert existing["error"]["code"] == "validation_error"
     assert json.loads(path.read_text(encoding="utf-8"))["rows"][0]["id"] == "result_1"
+    assert fake.writes() == []

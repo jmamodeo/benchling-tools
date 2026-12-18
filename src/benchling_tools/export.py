@@ -204,25 +204,25 @@ async def _read_results_rows(
 def _listed_table_error(
     part_id: str, *, kind: str, entry_id: str | None, on_entry: bool
 ) -> ValidationError:
-    """validation_error that names the id namespace ``--part`` was given and the one it needs."""
+    """validation_error that names the id namespace ``part_id`` was given and the one it needs."""
     if kind == "table":
         message = (
-            f"{part_id} is a {_V2_STRUCTURED_TABLE_NAMESPACE} id from `results tables`. "
-            "`--kind table` expects a "
-            f"{_V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry inspect`. "
-            "Export this results table with `--kind results-table --entry`."
+            f"{part_id} is a {_V2_STRUCTURED_TABLE_NAMESPACE} id from `results_tables`. "
+            '`kind="table"` expects a '
+            f"{_V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry_inspect`. "
+            'Set `kind="results-table"` and supply the containing entry as `entry`.'
         )
     elif entry_id is None:
         message = (
-            f"{part_id} is a {_V2_STRUCTURED_TABLE_NAMESPACE} id from `results tables`. "
-            "Pass --entry for that entry, or pass a "
-            f"{_V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry inspect`."
+            f"{part_id} is a {_V2_STRUCTURED_TABLE_NAMESPACE} id from `results_tables`. "
+            "Pass the containing entry as `entry`, or pass a "
+            f"{_V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry_inspect`."
         )
     elif not on_entry:
         message = (
             f"{part_id} is a {_V2_STRUCTURED_TABLE_NAMESPACE} id and was not found on this entry. "
-            "`results tables` lists those ids. A results-table export also accepts a "
-            f"{_V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry inspect`."
+            "`results_tables` lists those ids. A results-table export also accepts a "
+            f"{_V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry_inspect`."
         )
     else:
         message = (
@@ -242,10 +242,10 @@ def _listed_table_error(
 async def _load_listed_table(
     service: BenchlingService, kind: str, part_id: str, entry: str | None
 ) -> tuple[list[str], list[dict[str, Any]], dict[str, Any]]:
-    """Export a ``strtbl_`` id from ``results tables``.
+    """Export a ``strtbl_`` id from ``results_tables``.
 
-    ``--kind table`` only continues when an unstructured document part carries that
-    handle. ``--kind results-table`` uses the entry's ``DocumentPartResultsTable``
+    ``kind table`` only continues when an unstructured document part carries that
+    handle. ``kind results-table`` uses the entry's ``DocumentPartResultsTable``
     when one part matches, and otherwise reads assay results for the entry and the
     table's result schema. Benchling is only read.
     """
@@ -731,18 +731,18 @@ async def export_entries(
     Entries are picked by a list (entries), by folder, or by project with a
     modified-date range (modified_after and/or modified_before). Every row
     carries entry_id, table_name, and table_id. Each table is read the way
-    export --kind results-table reads a strtbl_ id with --entry. Benchling is
+    export kind results-table reads a strtbl_ id with entry. Benchling is
     only read.
     """
     selected = _kind(kind)
     if selected != "results-table":
         raise ValidationError(
-            "exporting several entries needs --kind results-table",
+            "exporting several entries needs kind results-table",
             details={"kind": selected},
         )
     if part_id is not None or entry is not None or schema_id is not None:
         raise ValidationError(
-            "--part, --entry, and --schema do not combine with --entries, --folder, or --project"
+            "part_id, entry, and schema_id do not combine with entries, folder, or project"
         )
     selected_format = _format(file_format)
     replace = _overwrite(overwrite)
@@ -841,16 +841,14 @@ def _selection(
     modes = [refs is not None, folder_id is not None, project_id is not None]
     if sum(modes) != 1:
         raise ValidationError(
-            "Pick entries one way: --entries, --folder, or --project with a modified-date range"
+            "Pick entries one way: entries, folder, or project with a modified-date range"
         )
     if refs is not None:
         if after is not None or before is not None:
-            raise ValidationError(
-                "--modified-after and --modified-before do not apply to --entries"
-            )
+            raise ValidationError("modified_after and modified_before do not apply to entries")
         return {"mode": "entries", "refs": refs, "filters": {}}
     if project_id is not None and after is None and before is None:
-        raise ValidationError("--project needs --modified-after, --modified-before, or both")
+        raise ValidationError("project needs modified_after, modified_before, or both")
     # Reuse the entry-list date rules: a bare date is a UTC day, and the range is checked.
     listing._modified_range(after, before)
     filters: dict[str, Any] = {}

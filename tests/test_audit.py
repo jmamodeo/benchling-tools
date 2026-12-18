@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import json
-import re
 from typing import Any
 
 import pytest
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import audit, cli
+from benchling_tools import audit
 from benchling_tools.errors import AccessError, NotFoundError, ValidationError
 
 RESULT_ID = "result_synthetic1"
@@ -62,11 +59,6 @@ HISTORY = [
 
 def load(fake) -> None:
     fake.audit_log = [dict(r) for r in HISTORY]
-
-
-def run(args: list[str]) -> tuple[int, dict[str, Any]]:
-    result = CliRunner().invoke(cli.app, args, env={"NO_COLOR": "1", "TERM": "dumb"})
-    return result.exit_code, json.loads(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.stdout))
 
 
 async def test_list_sends_server_side_filters(runtime, fake) -> None:
@@ -282,24 +274,20 @@ async def test_export_pages_through_every_page(runtime, fake, tmp_path) -> None:
     assert len(pages) == 3
 
 
-def test_cli_commands(benchling_env, fake, monkeypatch, tmp_path) -> None:
+async def test_mcp_audit_history(invoke, fake, tmp_path) -> None:
     load(fake)
-    from conftest import runtime_for
-
-    monkeypatch.setattr(cli.CliCall, "_open", lambda self: runtime_for(fake))
-    code, payload = run(["audit", "list", "--object", ENTRY_ID, "--env", "sandbox"])
-    assert code == 0 and payload["ok"] is True
-    assert len(payload["data"]["items"]) == 4
-    code, payload = run(["audit", "get", "audit_002", "--env", "sandbox"])
-    assert code == 0 and payload["data"]["audit_log_id"] == "audit_002"
-    output = tmp_path / "h.csv"
-    code, payload = run(
-        ["audit", "export", "--object", ENTRY_ID, "--output", str(output), "--env", "sandbox"]
-    )
-    assert code == 0 and payload["data"]["event_count"] == 4
+    listed = await invoke("audit_list", object=[ENTRY_ID])
+    assert listed["ok"] is True
+    assert len(listed["data"]["items"]) == 4
+    detail = await invoke("audit_get", audit_log_id="audit_002")
+    assert detail["data"]["audit_log_id"] == "audit_002"
+    output = tmp_path / "history.csv"
+    exported = await invoke("audit_export", object=ENTRY_ID, output=str(output))
+    assert exported["data"]["event_count"] == 4
     assert output.exists()
-    code, payload = run(["audit", "list", "--sort", "name", "--env", "sandbox"])
-    assert code != 0 and payload["error"]["code"] == "validation_error"
+    invalid = await invoke("audit_list", sort="name")
+    assert invalid["error"]["code"] == "validation_error"
+    assert fake.writes() == []
 
 
 async def test_more_invalid_inputs(runtime, fake) -> None:
@@ -637,90 +625,43 @@ async def test_audit_export_forwards_filters_requires_object_and_checks_boundari
         await audit.list_audit_log(runtime.service)
 
 
-def _outcome(body: dict[str, Any] | None, key: str) -> tuple[bool, Any]:
-    if body is None or not body["ok"]:
-        return False, None
-    data = body["data"]
-    return True, len(data["items"]) if key == "items" else data[key]
-
-
-async def _mcp_call(fake, tool: str, arguments: dict[str, Any]):
-    from conftest import runtime_for
-    from mcp.shared.memory import create_connected_server_and_client_session as Client
-
-    from benchling_tools.mcp_server import build_mcp_server
-    from benchling_tools.runtime import RuntimePool
-
-    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
-    async with Client(build_mcp_server(pool)._mcp_server) as client:
-        reply = await client.call_tool(tool, {"env": "sandbox", **arguments})
-    await pool.close()
-    return reply.structuredContent
-
-
-_INTEGER_CASES = [
-    ("2", 2),
-    ("1_0", "1_0"),
-    ("+2", "+2"),
-    ("true", True),
-    ("2.0", 2.0),
-    ("2.0", "2.0"),
-    ("0", 0),
-]
-
-
-@pytest.mark.parametrize(("cli_text", "mcp_value"), _INTEGER_CASES)
-async def test_mcp_audit_list_limit_accepts_what_the_cli_accepts(
-    benchling_env, fake, monkeypatch, cli_text: str, mcp_value: object
-) -> None:
-    from conftest import runtime_for
-
+@pytest.mark.parametrize(("limit", "count"), [(2, 2), ("1_0", 4), ("+2", 2)])
+async def test_mcp_audit_list_limit(invoke, fake, limit, count) -> None:
     load(fake)
-    monkeypatch.setattr(cli.CliCall, "_open", lambda self: runtime_for(fake))
-    # The CLI starts its own event loop, so it runs outside this test's loop.
-    _, printed = await asyncio.to_thread(
-        run, ["audit", "list", "--object", ENTRY_ID, "--limit", cli_text, "--env", "sandbox"]
-    )
-    replied = await _mcp_call(fake, "audit_list", {"object": [ENTRY_ID], "limit": mcp_value})
-    assert _outcome(replied, "items") == _outcome(printed, "items")
+    reply = await invoke("audit_list", object=[ENTRY_ID], limit=limit)
+    assert len(reply["data"]["items"]) == count
     assert fake.writes() == []
 
 
-@pytest.mark.parametrize(
-    ("cli_text", "mcp_value"),
-    [*_INTEGER_CASES, ("5", 5), ("5.0", 5.0), ("5.0", "5.0"), ("1000001", 1000001)],
-)
-async def test_mcp_audit_export_max_events_accepts_what_the_cli_accepts(
-    benchling_env, fake, monkeypatch, tmp_path, cli_text: str, mcp_value: object
-) -> None:
-    from conftest import runtime_for
-
+@pytest.mark.parametrize("value", [True, 2.0, "2.0", 0])
+async def test_mcp_invalid_audit_limits(client, fake, tmp_path, value) -> None:
     load(fake)
-    monkeypatch.setattr(cli.CliCall, "_open", lambda self: runtime_for(fake))
-    cli_path = tmp_path / "cli.csv"
-    mcp_path = tmp_path / "mcp.csv"
-    _, printed = await asyncio.to_thread(
-        run,
-        [
-            "audit",
-            "export",
-            "--object",
-            ENTRY_ID,
-            "--output",
-            str(cli_path),
-            "--max-events",
-            cli_text,
-            "--env",
-            "sandbox",
-        ],
-    )
-    replied = await _mcp_call(
-        fake,
-        "audit_export",
-        {"object": ENTRY_ID, "output": str(mcp_path), "max_events": mcp_value},
-    )
-    assert _outcome(replied, "event_count") == _outcome(printed, "event_count")
-    assert cli_path.exists() == mcp_path.exists()
+    path = tmp_path / "history.csv"
+    for name, arguments in [
+        ("audit_list", {"object": [ENTRY_ID], "limit": value}),
+        ("audit_export", {"object": ENTRY_ID, "output": str(path), "max_events": value}),
+    ]:
+        reply = await client.call_tool(name, arguments)
+        assert reply.isError or reply.structuredContent["error"]["code"] == "validation_error"
+    assert not path.exists()
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("cap", "fits"), [(2, False), ("+2", False), ("1_0", True), (5, True), (1_000_001, False)]
+)
+async def test_mcp_audit_export_never_writes_a_partial_history(
+    invoke, fake, tmp_path, cap, fits
+) -> None:
+    load(fake)
+    path = tmp_path / "history.csv"
+    reply = await invoke("audit_export", object=ENTRY_ID, output=str(path), max_events=cap)
+    assert reply["ok"] is fits
+    if fits:
+        assert reply["data"]["event_count"] == 4
+    else:
+        assert reply["error"]["code"] == "validation_error"
+    assert path.exists() is fits
     assert fake.writes() == []
 
 
@@ -811,17 +752,7 @@ async def test_export_stops_on_an_empty_next_token(runtime, fake, tmp_path) -> N
     assert path.exists()
 
 
-async def test_mcp_audit_integer_schemas_say_integer(benchling_env, fake) -> None:
-    from conftest import runtime_for
-
-    from benchling_tools.mcp_server import build_mcp_server
-    from benchling_tools.runtime import RuntimePool
-
-    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
-    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
-    await pool.close()
+async def test_mcp_audit_integer_schemas_say_integer(client) -> None:
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
     for tool, param in (("audit_list", "limit"), ("audit_export", "max_events")):
-        if tool not in tools:
-            continue
         assert tools[tool].inputSchema["properties"][param]["type"] == "integer", tool
-    assert "audit_list" in tools

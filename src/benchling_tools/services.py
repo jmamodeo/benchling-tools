@@ -11,7 +11,6 @@ from uuid import UUID
 
 from . import listing
 from .api import BenchlingAPI
-from .environment import protection_summary
 from .errors import (
     AccessError,
     BenchlingAgentError,
@@ -33,29 +32,23 @@ def _error_text(exc: Exception) -> str:
     return redact_text(str(exc))
 
 
-def _doctor_hint(exc: Exception, env: str) -> str:
+def _doctor_hint(exc: Exception) -> str:
     """One remediation line for a failed doctor check."""
     code = getattr(exc, "code", "")
     message = _error_text(exc).lower()
-    login = f"benchling-tools auth login --env {env}"
-    if (
-        "not in the keychain" in message
-        or "credentials are missing" in message
-        or "no usable os keychain" in message
-        or "no client secret" in message
-    ):
-        return f"Client secret is not in the keychain; run {login}"
     if (
         code == "authentication_error"
         or "authentication failed" in message
         or "client id" in message
     ):
-        return f"Check the client ID and secret, then run {login}"
+        return (
+            "Check BENCHLING_CLIENT_ID and BENCHLING_CLIENT_SECRET in the MCP client configuration."
+        )
     if code == "access_denied":
         return "Check that this Benchling app is allowed to read the tenant."
     if code in {"upstream_error", "not_found"}:
         return "Check the tenant URL and that this machine can reach it over HTTPS."
-    return f"Run benchling-tools doctor --env {env} again after fixing this check."
+    return "Call doctor again after fixing this check."
 
 
 V2_STRUCTURED_TABLE_PREFIX = "strtbl_"
@@ -994,7 +987,7 @@ class BenchlingService:
 
     @staticmethod
     def _bulk_lookup_ids(value: object, label: str) -> list[str] | None:
-        """Validate one repeated CLI/MCP list before joining it for V2."""
+        """Validate one list argument before joining it for V2."""
         if value is None:
             return None
         if isinstance(value, str) or not isinstance(value, (list, tuple)):
@@ -1339,7 +1332,7 @@ class BenchlingService:
         """Return one page of rows from a V3 results table.
 
         ``part_id`` is a ``v3_document_part`` id (``docpart_…``). A
-        ``v2_structured_table`` id (``strtbl_…``) from ``results tables`` is mapped
+        ``v2_structured_table`` id (``strtbl_…``) from ``results_tables`` is mapped
         to its document part on ``entry`` with ``document_part_for_listed_table``;
         without ``entry``, or when no single part matches, it is a validation error.
         The part is read first, and its published rows URL must be
@@ -1422,9 +1415,9 @@ class BenchlingService:
         }
         if entry is None or not entry.strip():
             raise ValidationError(
-                f"{table_id} is a {V2_STRUCTURED_TABLE_NAMESPACE} id from `results tables`. "
-                "Pass --entry for that entry to map it, or pass a "
-                f"{V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry inspect`.",
+                f"{table_id} is a {V2_STRUCTURED_TABLE_NAMESPACE} id from `results_tables`. "
+                "Pass the containing entry as `entry` to map it, or pass a "
+                f"{V3_DOCUMENT_PART_NAMESPACE} id (docpart_…) from `entry_inspect`.",
                 details=details,
             )
         entry_id = str((await self.resolve_entry(entry))["entry_id"])
@@ -1434,14 +1427,14 @@ class BenchlingService:
         except NotFoundError as exc:
             raise ValidationError(
                 f"{table_id} is a {V2_STRUCTURED_TABLE_NAMESPACE} id and was not found on "
-                "this entry. `results tables` lists those ids.",
+                "this entry. `results_tables` lists those ids.",
                 details=details,
             ) from exc
         part = await self.document_part_for_listed_table(entry_id, note, unstructured=False)
         if part is None:
             raise ValidationError(
                 f"{table_id} could not be mapped to a single {V3_DOCUMENT_PART_NAMESPACE} id "
-                "on this entry. Pass the results table's docpart_ id from `entry inspect`.",
+                "on this entry. Pass the results table's docpart_ id from `entry_inspect`.",
                 details=details,
             )
         return entry_id, part
@@ -1776,18 +1769,18 @@ class BenchlingService:
         filters = [item for item in (barcode, name, contents, registry_ids) if item is not None]
         if len(filters) > 1 or (not filters and in_storage is None):
             raise ValidationError(
-                "Specify exactly one of --barcode, --name, --contents or --registry-id, "
-                "or --in on its own"
+                "Specify exactly one of barcodes, name, contents or registry_ids, "
+                "or in_storage on its own"
             )
         if barcode is not None and in_storage is not None:
-            raise ValidationError("--in combines with --name, --contents or --registry-id")
+            raise ValidationError("in_storage combines with name, contents or registry_ids")
         if registry is not None and registry_ids is None:
-            raise ValidationError("--registry applies only with --registry-id")
+            raise ValidationError("registry applies only with registry_ids")
         if contents is not None or registry_ids is not None or in_storage is not None:
             if cursor is not None:
                 raise ValidationError(
-                    "--cursor pages one barcode or a name; --contents, --registry-id and "
-                    "--in read every page up to --limit"
+                    "cursor pages one barcode or a name; contents, registry_ids and "
+                    "in_storage read every page up to limit"
                 )
             return await self._find_containers_by_filters(
                 name=name,
@@ -1882,14 +1875,14 @@ class BenchlingService:
             storage_id = self._container_reference(in_storage, "in_storage")
             if not storage_id.startswith(tuple(STORAGE_KINDS)):
                 raise ValidationError(
-                    "--in must be a location (loc_…), box (box_…) or plate (plt_…) ID"
+                    "in_storage must be a location (loc_…), box (box_…) or plate (plt_…) ID"
                 )
             params["ancestorStorageId"] = storage_id
         reply: dict[str, Any] = {}
         entity_ids: list[str] | None = None
         if registry_ids is not None:
             reply = await self._registered_entities(
-                self._reference_list(registry_ids, "registry_ids", "--registry-id"), registry
+                self._reference_list(registry_ids, "registry_ids"), registry
             )
             entity_ids = list(
                 dict.fromkeys(
@@ -1899,7 +1892,7 @@ class BenchlingService:
                 )
             )
         elif contents is not None:
-            entity_ids = self._reference_list(contents, "contents", "--contents")
+            entity_ids = self._reference_list(contents, "contents")
         found: list[dict[str, Any]] = []
         truncated = False
         if entity_ids is None:
@@ -1946,7 +1939,7 @@ class BenchlingService:
             if len(registries) != 1:
                 choices = [{"id": item.get("id"), "name": item.get("name")} for item in registries]
                 raise ValidationError(
-                    f"{len(registries)} registries are visible; pass --registry with one id",
+                    f"{len(registries)} registries are visible; pass registry with one id",
                     details={"registries": choices},
                 )
             registry = registries[0].get("id")
@@ -1998,9 +1991,9 @@ class BenchlingService:
 
     def _container_barcodes(self, value: object) -> list[str]:
         """Barcodes in the caller's order without duplicates; one value per barcode."""
-        return self._reference_list(value, "barcode", "--barcode")
+        return self._reference_list(value, "barcodes")
 
-    def _reference_list(self, value: object, label: str, flag: str) -> list[str]:
+    def _reference_list(self, value: object, label: str) -> list[str]:
         """Values in the caller's order without duplicates; one value per item, no commas."""
         values = [value] if isinstance(value, str) else value
         if not isinstance(values, (list, tuple)) or not values:
@@ -2009,7 +2002,7 @@ class BenchlingService:
         for item in values:
             text = self._container_reference(item, label)
             if "," in text:
-                raise ValidationError(f"{label} must hold one value; repeat {flag} for each")
+                raise ValidationError(f"Pass each value as a separate item in {label}")
             items[text] = None
         return list(items)
 
@@ -2665,7 +2658,7 @@ class BenchlingService:
             unique = list(dict.fromkeys(requested))
             if len(unique) > RESULT_ID_FILTER_LIMIT:
                 raise ValidationError(
-                    f"Pass at most {RESULT_ID_FILTER_LIMIT} result ids to results list"
+                    f"Pass at most {RESULT_ID_FILTER_LIMIT} result ids to results_list"
                 )
             v2_requested = [
                 item for item in unique if result_id_namespace(item) != V3_RESULT_NAMESPACE
@@ -2822,7 +2815,6 @@ class BenchlingService:
     async def doctor(self) -> dict[str, Any]:
         """Probe V3 and V2 entry endpoints; failures are reported per check rather than raised."""
         checks: list[dict[str, Any]] = []
-        env_name = self.api.environment.name
         for name, version, path, params in (
             ("v3_entries", 3, "/entry/items", {"pageSize": 1}),
             ("v2_entries", 2, "/entries", {"pageSize": 1}),
@@ -2837,18 +2829,15 @@ class BenchlingService:
                         "ok": False,
                         "error": _error_text(exc),
                         "code": getattr(exc, "code", type(exc).__name__),
-                        "hint": _doctor_hint(exc, env_name),
+                        "hint": _doctor_hint(exc),
                     }
                 )
         by_name = {check["name"]: check["ok"] for check in checks}
         v3_ok = by_name.get("v3_entries", False)
         v2_ok = by_name.get("v2_entries", False)
         return {
-            "env": self.api.environment.name,
-            "tenant_url": self.api.environment.base_url,
             "auth_method": self.api.environment.auth_method.value,
-            "protected": self.api.environment.protected,
-            "protection": protection_summary(self.api.environment),
+            "missing": [],
             "checks": checks,
             "capabilities": {
                 "document_parts": v3_ok,

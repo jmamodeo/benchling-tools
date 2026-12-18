@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -22,10 +23,12 @@ def application_home() -> Path:
 
 
 class ConfigStore:
-    """Locates the on-disk state directories under a single root."""
+    """Keep one tenant's state separate within the shared application home."""
 
-    def __init__(self, root: Path | None = None) -> None:
-        self.root = root or application_home()
+    def __init__(self, tenant_url: str, *, home: Path | None = None) -> None:
+        self.tenant_url = tenant_url
+        self.home = home or application_home()
+        self.root = self.home / hashlib.sha256(tenant_url.encode()).hexdigest()
 
     @property
     def plans_dir(self) -> Path:
@@ -52,6 +55,7 @@ class ConfigStore:
 
     def ensure(self) -> None:
         """Create all directories owner-only (0700); chmod failures are ignored."""
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         for directory in (
             self.root,
             self.plans_dir,

@@ -10,15 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID, text_cell
-from mcp.shared.memory import create_connected_server_and_client_session as Client
-from typer.testing import CliRunner
 
-from benchling_tools import cli
 from benchling_tools.errors import NotFoundError, UpstreamError, ValidationError
 from benchling_tools.export import export_entries
-from benchling_tools.mcp_server import build_mcp_server
 
 SECOND = "etr_list4"
 THIRD = "etr_list3"
@@ -233,95 +228,41 @@ async def test_existing_file_is_kept_unless_overwrite(runtime, fake, tmp_path) -
     assert summary["row_count"] == 3
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        payload = json.loads(result.stdout) if result.stdout.strip() else {}
-        return result.exit_code, payload
-
-    return run
-
-
-def test_cli_export_entries_and_plain_export_are_unchanged(invoke, fake, tmp_path) -> None:
+async def test_mcp_export_distinguishes_multi_entry_and_single_table(
+    invoke, fake, tmp_path
+) -> None:
     _install(fake)
-    path = tmp_path / "cli.json"
-    code, payload = invoke(
-        "export",
-        "--kind",
-        "results-table",
-        "--entries",
-        ENTRY_ID,
-        "--entries",
-        SECOND,
-        "--format",
-        "json",
-        "--output",
-        str(path),
+    path = tmp_path / "entries.json"
+    payload = await invoke(
+        "export", kind="results-table", entries=[ENTRY_ID, SECOND], format="json", output=str(path)
     )
-    assert code == 0, payload
+    assert payload["ok"] is True, payload
     assert payload["data"]["kind"] == "results-tables"
     assert payload["data"]["entry_count"] == 2
+    assert payload["data"]["table_count"] == 3
 
     single = tmp_path / "single.csv"
-    code, payload = invoke(
-        "export",
-        "--kind",
-        "results-table",
-        "--part",
-        "docpart_rt1",
-        "--format",
-        "csv",
-        "--output",
-        str(single),
+    payload = await invoke(
+        "export", kind="results-table", part_id="docpart_rt1", format="csv", output=str(single)
     )
-    assert code == 0
     assert payload["data"]["kind"] == "results-table"
     assert "entry_count" not in payload["data"]
     assert single.read_text(encoding="utf-8").splitlines()[0] == "Ct"
 
-    code, payload = invoke(
-        "export",
-        "--kind",
-        "results-table",
-        "--project",
-        "src_abc123",
-        "--format",
-        "json",
-        "--output",
-        str(tmp_path / "nodate.json"),
+    invalid = tmp_path / "nodate.json"
+    payload = await invoke(
+        "export", kind="results-table", project="src_abc123", format="json", output=str(invalid)
     )
-    assert code != 0
     assert payload["error"]["code"] == "validation_error"
-
-
-async def test_mcp_export_accepts_entries(pool, fake, tmp_path) -> None:
-    _install(fake)
-    path = tmp_path / "mcp.json"
-    async with Client(build_mcp_server(pool)._mcp_server) as client:
-        tools = await client.list_tools()
-        export = next(tool for tool in tools.tools if tool.name == "export")
-        assert export.annotations is not None
-        assert export.annotations.readOnlyHint is False
-        for name in ("entries", "folder", "project", "modified_after", "modified_before"):
-            assert name in export.inputSchema["properties"]
-        result = await client.call_tool(
-            "export",
-            {
-                "env": "sandbox",
-                "kind": "results-table",
-                "output": str(path),
-                "format": "json",
-                "entries": [ENTRY_ID, SECOND],
-            },
-        )
-    assert result.isError is False
-    data = result.structuredContent["data"]
-    assert data["kind"] == "results-tables"
-    assert data["table_count"] == 3
+    assert not invalid.exists()
     assert fake.writes() == []
+
+
+async def test_mcp_export_exposes_multi_entry_selectors(client) -> None:
+    export = next(tool for tool in (await client.list_tools()).tools if tool.name == "export")
+    assert export.annotations.readOnlyHint is False
+    for name in ("entries", "folder", "project", "modified_after", "modified_before"):
+        assert name in export.inputSchema["properties"]
 
 
 async def test_table_without_a_name_and_assay_fallback_are_reported(

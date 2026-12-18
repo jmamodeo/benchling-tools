@@ -4,20 +4,13 @@ from __future__ import annotations
 
 import pytest
 from fake_benchling import ENTRY_ID, TABLE_PART, TEXT_PART
-from test_mcp_server import Session, call
 
 from benchling_tools.errors import ConflictError, NotFoundError, UpstreamError
-from benchling_tools.mcp_server import build_mcp_server
 from benchling_tools.services import is_lookup_table, is_text_box
 
 LOOKUP = "docpart_lookup1"
 BOX = "docpart_box1"
 OPEN_BOX = "docpart_box2"
-
-
-@pytest.fixture
-def client(pool):
-    return Session(build_mcp_server(pool))
 
 
 def _entry_reads(fake) -> list:
@@ -216,17 +209,15 @@ async def test_section_get_includes_text_boxes_and_lookup_tables(runtime, fake) 
     assert methods["text_boxes"] == [] and methods["lookup_tables"] == []
 
 
-async def test_mcp_tools_return_text_boxes_and_lookup_tables(client, fake) -> None:
+async def test_mcp_tools_return_text_boxes_and_lookup_tables(invoke, fake) -> None:
     _mixed_entry(fake)
-    inspected = (await call(client, "entry_inspect", env="sandbox", reference=ENTRY_ID))["data"]
+    inspected = (await invoke("entry_inspect", reference=ENTRY_ID))["data"]
     assert inspected["completeness"] == "complete"
     assert [item["part_id"] for item in inspected["text_boxes"]] == [BOX, OPEN_BOX]
     assert inspected["lookup_tables"][0]["row_count"] == 3
     paged = (
-        await call(
-            client,
+        await invoke(
             "section_get",
-            env="sandbox",
             reference=ENTRY_ID,
             section="Results",
             part_offset=5,
@@ -242,14 +233,12 @@ async def test_mcp_tools_return_text_boxes_and_lookup_tables(client, fake) -> No
         "total": 3,
         "next_offset": 1,
     }
-    box = (await call(client, "part_get", env="sandbox", reference=ENTRY_ID, part_id=BOX))["data"]
+    box = (await invoke("part_get", reference=ENTRY_ID, part_id=BOX))["data"]
     assert box["text_box"]["submission_status"] == "SUBMITTED"
     assert box["detail"] is None
     lookup = (
-        await call(
-            client,
+        await invoke(
             "part_get",
-            env="sandbox",
             reference=ENTRY_ID,
             part_id=LOOKUP,
             row_offset=2,

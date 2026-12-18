@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 from typing import Any
 
 import httpx
 import pytest
-from conftest import runtime_for
 from fake_benchling import FakeBenchling
-from mcp.shared.memory import create_connected_server_and_client_session as Client
-from typer.testing import CliRunner
 
-from benchling_tools import cli, insights
+from benchling_tools import insights
 from benchling_tools.errors import AccessError, NotFoundError, UpstreamError, ValidationError
-from benchling_tools.mcp_server import RuntimePool, build_mcp_server
 
 CREATOR = {"__typename": "PrincipalRef", "id": "ent_creator1"}
 DASHBOARD = {
@@ -85,12 +79,10 @@ def routes(fake: FakeBenchling) -> InsightsRoutes:
 
 
 @pytest.fixture
-async def insights_runtime(benchling_env, fake, routes):
-    active = runtime_for(fake)
-    await active.api.http.aclose()
-    active.api.http = httpx.AsyncClient(transport=httpx.MockTransport(routes.handler))
-    yield active
-    await active.close()
+async def insights_runtime(runtime, routes):
+    await runtime.api.http.aclose()
+    runtime.api.http = httpx.AsyncClient(transport=httpx.MockTransport(routes.handler))
+    return runtime
 
 
 DASHBOARD_SUMMARY = {
@@ -264,91 +256,29 @@ async def test_get_view_returns_sql_and_existence(insights_runtime):
     assert view["id"] == "whview_1"
 
 
-def _cli(routes: InsightsRoutes, monkeypatch, fake: FakeBenchling, args: list[str]):
-    def runtime(environment):
-        active = runtime_for(fake, environment)
-        active.api.http = httpx.AsyncClient(transport=httpx.MockTransport(routes.handler))
-        return active
-
-    monkeypatch.setattr(cli, "Runtime", runtime)
-    result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-    return result.exit_code, json.loads(result.stdout)
-
-
+@pytest.mark.usefixtures("insights_runtime")
 @pytest.mark.parametrize(
-    ("args", "key"),
+    ("tool", "arguments", "key"),
     [
-        (["insights", "dashboards", "list", "--name", "Assay overview"], "items"),
-        (["insights", "dashboards", "get", "sqldash_1"], "blocks"),
-        (["insights", "blocks", "get", "sqlblk_a"], "sql_query"),
-        (["insights", "views", "list"], "items"),
-        (["insights", "views", "get", "whview_1"], "view_query"),
+        ("insights_dashboards_list", {"name": "Assay overview", "limit": 2}, "items"),
+        ("insights_dashboards_get", {"dashboard_id": "sqldash_1"}, "blocks"),
+        ("insights_blocks_get", {"block_id": "sqlblk_a"}, "sql_query"),
+        ("insights_views_list", {}, "items"),
+        ("insights_views_get", {"view_id": "whview_1"}, "view_query"),
     ],
 )
-def test_cli_commands(benchling_env, fake, routes, monkeypatch, args, key):
-    code, envelope = _cli(routes, monkeypatch, fake, args)
-    assert code == 0, envelope
-    assert envelope["ok"] is True
-    assert key in envelope["data"]
+async def test_mcp_insights_reads(invoke, routes, tool, arguments, key):
+    reply = await invoke(tool, **arguments)
+    assert reply["ok"] is True, reply
+    assert reply["data"][key]
+    assert all(request.method == "GET" for request in routes.requests)
 
 
-def test_cli_bad_id_is_a_validation_error(benchling_env, fake, routes, monkeypatch):
-    code, envelope = _cli(routes, monkeypatch, fake, ["insights", "views", "get", "../x"])
-    assert code != 0
-    assert envelope["error"]["code"] == "validation_error"
-
-
-async def test_mcp_tools_match_cli(benchling_env, fake, routes, monkeypatch):
-    def runtime(environment):
-        active = runtime_for(fake, environment)
-        active.api.http = httpx.AsyncClient(transport=httpx.MockTransport(routes.handler))
-        return active
-
-    monkeypatch.setattr(cli, "Runtime", runtime)
-    pool = RuntimePool(runtimes={"sandbox": runtime("sandbox")})
-    server = build_mcp_server(pool)
-    try:
-        async with Client(server._mcp_server) as client:
-            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            for name in (
-                "insights_dashboards_list",
-                "insights_dashboards_get",
-                "insights_blocks_get",
-                "insights_views_list",
-                "insights_views_get",
-            ):
-                assert tools[name].annotations is not None
-                assert tools[name].annotations.readOnlyHint is True
-            calls = [
-                ("insights_dashboards_list", ["insights", "dashboards", "list"], {"limit": 2}),
-                (
-                    "insights_dashboards_get",
-                    ["insights", "dashboards", "get", "sqldash_1"],
-                    {"dashboard_id": "sqldash_1"},
-                ),
-                (
-                    "insights_blocks_get",
-                    ["insights", "blocks", "get", "sqlblk_a"],
-                    {"block_id": "sqlblk_a"},
-                ),
-                ("insights_views_list", ["insights", "views", "list"], {}),
-                (
-                    "insights_views_get",
-                    ["insights", "views", "get", "whview_1"],
-                    {"view_id": "whview_1"},
-                ),
-            ]
-            for tool, argv, arguments in calls:
-                result = await client.call_tool(tool, {"env": "sandbox", **arguments})
-                assert result.isError is False, result
-                cli_args = list(argv)
-                if "limit" in arguments:
-                    cli_args += ["--limit", str(arguments["limit"])]
-                code, envelope = await asyncio.to_thread(_cli, routes, monkeypatch, fake, cli_args)
-                assert code == 0
-                assert result.structuredContent == envelope
-    finally:
-        await pool.close()
+@pytest.mark.usefixtures("insights_runtime")
+async def test_mcp_bad_id_is_a_validation_error(invoke, routes):
+    reply = await invoke("insights_views_get", view_id="../x")
+    assert reply["error"]["code"] == "validation_error"
+    assert routes.requests == []
 
 
 async def test_get_rejects_object_reply_without_id(insights_runtime, routes):
@@ -409,48 +339,35 @@ async def test_insights_reads_use_get_and_preserve_view_metadata(insights_runtim
     assert view["modified_at"] == "2026-02-02T03:04:05Z"
 
 
-def _limit_outcome(reply_body: dict[str, Any] | None) -> tuple[bool, Any]:
-    if reply_body is None or not reply_body["ok"]:
-        return False, None
-    return True, len(reply_body["data"]["items"])
-
-
-@pytest.mark.parametrize("command", ["dashboards", "views"])
+@pytest.mark.usefixtures("insights_runtime")
+@pytest.mark.parametrize("tool", ["insights_dashboards_list", "insights_views_list"])
 @pytest.mark.parametrize(
-    ("cli_text", "mcp_value"),
+    ("limit", "expected"),
     [
-        ("2", 2),
-        ("1_0", "1_0"),
-        ("+2", "+2"),
-        ("true", True),
-        ("2.0", 2.0),
-        ("2.0", "2.0"),
-        ("0", 0),
-        ("101", 101),
+        (2, 2),
+        ("1_0", 10),
+        ("+2", 2),
+        (True, None),
+        (2.0, None),
+        ("2.0", None),
+        (0, None),
+        (101, None),
     ],
 )
-async def test_mcp_limit_accepts_what_the_cli_accepts(
-    insights_runtime, routes, monkeypatch, command: str, cli_text: str, mcp_value: object
-) -> None:
-    monkeypatch.setattr(cli, "Runtime", lambda environment: insights_runtime)
-    pool = RuntimePool(runtimes={"sandbox": insights_runtime})
-    # The CLI starts its own event loop, so it runs outside this test's loop.
-    printed = await asyncio.to_thread(
-        CliRunner().invoke,
-        cli.app,
-        ["insights", command, "list", "--limit", cli_text, "--env", "sandbox"],
-    )
-    async with Client(build_mcp_server(pool)._mcp_server) as client:
-        reply = await client.call_tool(
-            f"insights_{command}_list", {"env": "sandbox", "limit": mcp_value}
-        )
-    cli_outcome = _limit_outcome(json.loads(printed.stdout))
-    assert _limit_outcome(reply.structuredContent) == cli_outcome
+async def test_mcp_insights_page_size(client, routes, tool, limit, expected) -> None:
+    reply = await client.call_tool(tool, {"limit": limit})
+    if expected is None:
+        assert reply.isError or reply.structuredContent["error"]["code"] == "validation_error"
+        assert routes.requests == []
+    else:
+        assert len(reply.structuredContent["data"]["items"]) == 2
+        assert routes.requests[0].url.params["pageSize"] == str(expected)
 
 
-async def test_mcp_insights_list_limit_schemas_say_integer() -> None:
-    pool = RuntimePool(runtimes={})
-    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
-    await pool.close()
-    for tool in ("insights_dashboards_list", "insights_views_list"):
-        assert tools[tool].inputSchema["properties"]["limit"]["type"] == "integer", tool
+async def test_mcp_insights_tools_are_read_only_and_limits_are_integers(client) -> None:
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    for name, tool in tools.items():
+        if name.startswith("insights_"):
+            assert tool.annotations.readOnlyHint is True, name
+    for name in ("insights_dashboards_list", "insights_views_list"):
+        assert tools[name].inputSchema["properties"]["limit"]["type"] == "integer", name

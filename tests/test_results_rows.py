@@ -293,12 +293,12 @@ async def test_results_rows_map_a_listed_table_id_to_its_document_part(runtime, 
 
 
 async def test_results_rows_need_an_entry_for_a_listed_table_id(runtime, fake) -> None:
-    with pytest.raises(ValidationError, match="--entry") as caught:
+    with pytest.raises(ValidationError, match="`entry`") as caught:
         await runtime.service.list_results_table_rows("strtbl_example")
     assert caught.value.details["id_namespace"] == "v2_structured_table"
     assert caught.value.details["expected_id_namespace"] == "v3_document_part"
-    assert "results tables" in str(caught.value)
-    assert "entry inspect" in str(caught.value)
+    assert "results_tables" in str(caught.value)
+    assert "entry_inspect" in str(caught.value)
     assert fake.calls == []
 
 

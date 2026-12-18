@@ -1,14 +1,18 @@
 # Fixture demo
 
-![Scripted playback of the offline fixture demo: a read, a preview, one apply, a stale plan, a replay, and a read-only MCP server](demo.gif)
+![Scripted playback of the offline fixture demo: an MCP read, two previews, one apply, a stale plan and a replay](demo.gif)
 
-The picture and the [asciinema cast](demo.cast) are a scripted playback of one run of `uv run python scripts/demo.py`. `scripts/render_demo.py` builds both files from that script's stdout. The script runs the real CLI and MCP server against the offline fake API in `tests/fake_benchling.py`, through an in-process HTTP mock. No credentials are used and no network call is made. The cast is an asciinema v2 file assembled from that transcript. It is not a capture from the asciinema recorder, and it is not a live tenant. Plan IDs differ on every run. The transcript below is the same run as the picture.
+Each `>` shows an MCP tool name and its JSON arguments, followed by selected fields from the response. The server accepts the first plan, refuses the stale second plan and blocks a replay. For a real tenant, use [client configuration](setup.md) and approve only the preview you intend to apply.
+
+The picture and [asciinema cast](demo.cast) show one run of `uv run python scripts/demo.py`. The script uses an in-memory MCP client, the real server and `tests/fake_benchling.py` with mock HTTP. No real credentials or network are involved. `scripts/render_demo.py` builds both files from that transcript. The cast is scripted playback, not a capture from the asciinema recorder. Plan IDs differ on every run.
 
 <!-- demo-transcript:start -->
 ```console
-# 1. Read an entry (envelope trimmed for readability)
+# 1. Read an entry (responses trimmed for readability)
 
-$ benchling-tools entry inspect etr_abc123 --env demo
+> entry_inspect {
+  "reference": "etr_abc123"
+}
 {
   "ok": true,
   "data": {
@@ -16,63 +20,88 @@ $ benchling-tools entry inspect etr_abc123 --env demo
     "project_id": "src_abc123"
   }
 }
-[exit 0]
 
-# 2. Preview: reads Benchling, writes nothing remotely
+# 2. Preview two changes against the same entry version
 
-$ benchling-tools changes plan --entry etr_abc123 --family table --spec set-cell-b2.json --env demo
+> changes_plan {
+  "entry": "etr_abc123",
+  "family": "table",
+  "spec": {
+    "operation": "set_cells",
+    "table_part_id": "docpart_table1",
+    "updates": [
+      {
+        "row": 0,
+        "column": 1,
+        "value": "1.25"
+      }
+    ]
+  }
+}
 {
   "ok": true,
   "data": {
-    "id": "28e6765ddcbc4b28bc25386a6c6923c2",
-    "family": "table",
-    "env": "demo",
+    "id": "50206812bed644cea76cf8792ccecea9",
     "preconditions": {
       "entry_version": "ver_1",
       "entry_id": "etr_abc123"
     },
-    "guarantees": [
-      "server-enforced document version check"
-    ],
     "warnings": [
       "Updating a cell or appending rows resets table evaluation until Benchling evaluates the table again"
     ]
   }
 }
-[exit 0]
+
+> changes_plan {
+  "entry": "etr_abc123",
+  "family": "table",
+  "spec": {
+    "operation": "set_cells",
+    "table_part_id": "docpart_table1",
+    "updates": [
+      {
+        "row": 0,
+        "column": 1,
+        "value": "1.50"
+      }
+    ]
+  }
+}
+{
+  "ok": true,
+  "data": {
+    "id": "1fc0e0b6d3c1457c8fe7319fdde1cc97",
+    "preconditions": {
+      "entry_version": "ver_1",
+      "entry_id": "etr_abc123"
+    },
+    "warnings": [
+      "Updating a cell or appending rows resets table evaluation until Benchling evaluates the table again"
+    ]
+  }
+}
 
 remote writes so far: 0
 
-# 3. Apply the first plan
+# 3. Apply only the approved first preview
 
-$ benchling-tools changes apply 28e6765ddcbc4b28bc25386a6c6923c2 --env demo
+> changes_apply {
+  "plan_id": "50206812bed644cea76cf8792ccecea9"
+}
 {
   "ok": true,
   "data": {
     "journal": {
-      "status": "succeeded",
-      "events": [
-        {
-          "stage": "apply",
-          "status": "started"
-        },
-        {
-          "stage": "update_table_cells",
-          "status": "succeeded"
-        },
-        {
-          "stage": "apply",
-          "status": "succeeded"
-        }
-      ]
+      "status": "succeeded"
     }
   }
 }
-[exit 0]
 
-# 4. The second plan was previewed against the old entry version: apply is refused
+# 4. The second preview is stale
 
-$ benchling-tools changes apply da9c14532b7a4276a7948041d3505c1f --env demo
+> changes_apply {
+  "plan_id": "1fc0e0b6d3c1457c8fe7319fdde1cc97"
+}
 {
   "ok": false,
   "error": {
@@ -85,11 +114,12 @@ $ benchling-tools changes apply da9c14532b7a4276a7948041d3505c1f --env demo
     }
   }
 }
-[exit 5]
 
-# 5. A plan cannot be applied twice
+# 5. The first plan cannot be applied twice
 
-$ benchling-tools changes apply 28e6765ddcbc4b28bc25386a6c6923c2 --env demo
+> changes_apply {
+  "plan_id": "50206812bed644cea76cf8792ccecea9"
+}
 {
   "ok": false,
   "error": {
@@ -97,23 +127,12 @@ $ benchling-tools changes apply 28e6765ddcbc4b28bc25386a6c6923c2 --env demo
     "message": "Plan has already been applied or attempted",
     "retryable": false,
     "details": {
-      "plan_id": "28e6765ddcbc4b28bc25386a6c6923c2",
+      "plan_id": "50206812bed644cea76cf8792ccecea9",
       "status": "succeeded"
     }
   }
 }
-[exit 5]
 
 remote writes in total: 1
-
-# 6. MCP server: read-only unless --allow-writes ENV is passed
-
-changes_apply(env="demo", plan_id=...) ->
-{
-  "code": "unsupported_capability",
-  "message": "MCP writes are disabled for demo; restart with `benchling-tools mcp serve --allow-writes demo`",
-  "retryable": false,
-  "details": {}
-}
 ```
 <!-- demo-transcript:end -->

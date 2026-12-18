@@ -31,15 +31,15 @@ body:
     id: version
     attributes:
       label: benchling-tools version
-      description: Output of `benchling-tools --version`.
-      placeholder: benchling-tools 0.6.0
+      description: Installed package version or “unknown”.
+      placeholder: benchling-tools X.Y.Z
     validations:
       required: true
   - type: input
-    id: command
+    id: tool
     attributes:
-      label: Command or MCP tool
-      placeholder: benchling-tools results rows / results_rows
+      label: MCP tool
+      placeholder: results_rows
     validations:
       required: true
   - type: textarea

@@ -6,11 +6,8 @@ import json
 import shutil
 
 import pytest
-from conftest import runtime_for
-from fake_benchling import ENTRY_ID, entry_web_url
-from typer.testing import CliRunner
+from fake_benchling import ENTRY_ID, TENANT, entry_web_url
 
-from benchling_tools import cli
 from benchling_tools.config import ConfigStore
 from benchling_tools.errors import ValidationError
 from benchling_tools.models import PlanStatus
@@ -102,7 +99,7 @@ async def test_pending_and_verify_load_portable_plan_from_fresh_home(
         runtime.repository.config.journals_dir / f"{planned.id}.json",
         portable_dir / f"{planned.id}.journal.json",
     )
-    runtime.repository.config = ConfigStore(tmp_path / "fresh-home")
+    runtime.repository.config = ConfigStore(TENANT, home=tmp_path / "fresh-home")
 
     pending = await runtime.planner.read_back_results(plan_id=str(plan_file))
     verified = await runtime.planner.verify_results(str(plan_file))
@@ -232,14 +229,14 @@ async def test_pending_by_entry_skips_updates_other_entries_and_unapplied_plans(
 async def test_pending_by_entry_without_plans_explains_what_this_home_knows(
     runtime, fake, tmp_path
 ) -> None:
-    runtime.repository.config = ConfigStore(tmp_path / "empty-home")
+    runtime.repository.config = ConfigStore(TENANT, home=tmp_path / "empty-home")
     data = await runtime.planner.read_back_results(entry=ENTRY_ID)
 
     assert data["plans"] == [] and data["items"] == []
     assert data["counts"]["read"] == 0
     assert "BENCHLING_TOOLS_HOME" in data["next_step"]
-    assert "results pending --plan BUNDLE.json" in data["next_step"]
-    assert "--schema SCHEMA_ID --created-after TIME" in data["next_step"]
+    for term in ("results_pending", "plan_id", "changes_export", "schema_id", "created_after"):
+        assert term in data["next_step"]
     assert bulk_get_calls(fake) == []
 
 
@@ -540,155 +537,120 @@ def test_archived_results_are_not_pending() -> None:
     )
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
+async def _preview(invoke, records) -> str:
+    spec = {"table_id": TABLE, "assay_results": records}
+    planned = await invoke("changes_plan", entry=ENTRY_ID, family="results", spec=spec)
+    assert planned["ok"] is True, planned
+    return planned["data"]["id"]
 
 
-def test_cli_pending_and_verify_read_back_a_plan(invoke, fake, tmp_path) -> None:
-    spec = tmp_path / "results.json"
-    spec.write_text(json.dumps({"table_id": TABLE, "assay_results": [record()]}))
-    code, planned = invoke(
-        "changes", "plan", "--entry", ENTRY_ID, "--family", "results", "--spec", str(spec)
-    )
-    assert code == 0, planned
-    plan_id = planned["data"]["id"]
-    code, applied = invoke("changes", "apply", plan_id)
-    assert code == 0, applied
+async def test_mcp_pending_and_verify_read_back_a_plan(invoke, fake) -> None:
+    plan_id = await _preview(invoke, [record()])
+    applied = await invoke("changes_apply", plan_id=plan_id)
+    assert applied["ok"] is True, applied
     (result_id,) = fake.complete_upload()
 
-    code, pending = invoke("results", "pending", "--plan", plan_id)
-    assert code == 0, pending
+    pending = await invoke("results_pending", plan_id=plan_id)
     assert pending["data"]["needs_accept"] == [result_id]
-    code, by_id = invoke("results", "pending", "--id", result_id, "--limit", "1")
-    assert code == 0 and by_id["data"]["counts"]["pending"] == 1
-    code, verified = invoke("results", "verify", plan_id, "--sample", "3")
-    assert code == 0, verified
+    by_id = await invoke("results_pending", result_ids=[result_id], limit=1)
+    assert by_id["data"]["counts"]["pending"] == 1
+    verified = await invoke("results_verify", plan_id=plan_id, sample=3)
     assert verified["data"]["ok"] is True
     assert verified["data"]["sample_limit"] == 3
-    code, failed = invoke("results", "pending")
-    assert code == 2 and failed["error"]["code"] == "validation_error"
-    code, by_entry = invoke("results", "pending", "--entry", "EXP-1")
-    assert code == 0, by_entry
+    failed = await invoke("results_pending")
+    assert failed["error"]["code"] == "validation_error"
+    by_entry = await invoke("results_pending", entry="EXP-1")
     assert [plan["plan_id"] for plan in by_entry["data"]["plans"]] == [plan_id]
     assert by_entry["data"]["needs_accept"] == [result_id]
-    code, failed = invoke("results", "pending", "--entry", ENTRY_ID, "--plan", plan_id)
-    assert code == 2 and failed["error"]["code"] == "validation_error"
+    failed = await invoke("results_pending", entry=ENTRY_ID, plan_id=plan_id)
+    assert failed["error"]["code"] == "validation_error"
     assert "exactly one of entry" in failed["error"]["message"]
 
 
-def test_cli_pending_and_verify_accept_portable_plan_file(
-    invoke, fake, monkeypatch, tmp_path
+async def test_mcp_readback_rejects_foreign_plans_and_skips_them_by_entry(
+    invoke, runtime, fake
 ) -> None:
-    spec = tmp_path / "portable-results.json"
-    spec.write_text(json.dumps({"table_id": TABLE, "assay_results": [record(1), record(2)]}))
-    code, planned = invoke(
-        "changes", "plan", "--entry", ENTRY_ID, "--family", "results", "--spec", str(spec)
-    )
-    assert code == 0, planned
-    plan_id = planned["data"]["id"]
-    code, applied = invoke("changes", "apply", plan_id)
-    assert code == 0, applied
+    planned = await applied_plan(runtime, fake, [record()])
     fake.complete_upload()
-    portable_dir = tmp_path / "portable-cli"
-    portable_dir.mkdir()
-    bundle_file = portable_dir / "portable-plan.json"
-    code, exported = invoke("changes", "export", plan_id, "--output", str(bundle_file))
-    assert code == 0, exported
+    rewrite_plan(runtime, planned.id, tenant_url="https://other.example.invalid")
+    path = runtime.repository.config.plans_dir / f"{planned.id}.json"
+    fake.calls.clear()
+
+    for tool in ("results_pending", "results_verify"):
+        reply = await invoke(tool, plan_id=str(path))
+        assert reply["error"]["code"] == "validation_error"
+        assert "different tenant" in reply["error"]["message"]
+    assert fake.calls == []
+    listed = await invoke("results_pending", entry=ENTRY_ID)
+    assert listed["data"]["plans"] == []
+    assert listed["data"]["items"] == []
+    assert bulk_get_calls(fake) == []
+
+
+async def test_mcp_status_pending_and_verify_accept_portable_plan_file(
+    invoke, runtime, fake, tmp_path
+) -> None:
+    plan_id = await _preview(invoke, [record(1), record(2)])
+    applied = await invoke("changes_apply", plan_id=plan_id)
+    assert applied["ok"] is True, applied
+    fake.complete_upload()
+    bundle_file = tmp_path / "portable-plan.json"
+    exported = await invoke("changes_export", plan_id=plan_id, output=str(bundle_file))
+    assert exported["ok"] is True, exported
     content = bundle_file.read_text()
     bundle = json.loads(content)
     assert "client_secret" not in content and "access_token" not in content
-    assert str(ConfigStore().root) not in content
+    assert str(runtime.repository.config.root) not in content
     assert bundle["checksum"] == bundle["plan"]["checksum"]
     assert bundle["journal"]["plan_id"] == plan_id
-    fresh_home = tmp_path / "cli-home"
-    runtime_factory = cli.Runtime
+    runtime.repository.config = ConfigStore(TENANT, home=tmp_path / "fresh-home")
 
-    def runtime_with_fresh_home(environment):
-        active = runtime_factory(environment)
-        active.repository.config = ConfigStore(fresh_home)
-        return active
+    status = await invoke("changes_status", plan_id=str(bundle_file))
+    pending = await invoke("results_pending", plan_id=str(bundle_file))
+    verified = await invoke("results_verify", plan_id=str(bundle_file))
 
-    monkeypatch.setattr(cli, "Runtime", runtime_with_fresh_home)
-
-    status_code, status = invoke("changes", "status", str(bundle_file))
-    pending_code, pending = invoke("results", "pending", "--plan", str(bundle_file))
-    verify_code, verified = invoke("results", "verify", str(bundle_file))
-
-    assert status_code == pending_code == verify_code == 0
     assert status["data"]["tasks"][0]["task_status"] == "SUCCEEDED"
     assert pending["data"]["counts"]["pending"] == 2
     assert verified["data"]["ok"] is True and verified["data"]["counts"]["matched"] == 2
 
 
-def test_changes_export_refuses_to_overwrite_unless_forced(invoke, tmp_path) -> None:
-    spec = tmp_path / "export-results.json"
-    spec.write_text(json.dumps({"table_id": TABLE, "assay_results": [record()]}))
-    code, planned = invoke(
-        "changes", "plan", "--entry", ENTRY_ID, "--family", "results", "--spec", str(spec)
-    )
-    assert code == 0, planned
+async def test_changes_export_refuses_to_overwrite_unless_forced(invoke, tmp_path) -> None:
+    plan_id = await _preview(invoke, [record()])
     output = tmp_path / "bundle.json"
-
-    code, first = invoke("changes", "export", planned["data"]["id"], "--output", str(output))
-    assert code == 0, first
+    first = await invoke("changes_export", plan_id=plan_id, output=str(output))
+    assert first["ok"] is True, first
     original = output.read_text()
-    code, refused = invoke("changes", "export", planned["data"]["id"], "--output", str(output))
-    assert code == 2 and "without --force" in refused["error"]["message"]
+    refused = await invoke("changes_export", plan_id=plan_id, output=str(output))
+    assert refused["error"]["code"] == "validation_error"
+    assert "force" in refused["error"]["message"]
     assert output.read_text() == original
-    code, forced = invoke(
-        "changes",
-        "export",
-        planned["data"]["id"],
-        "--output",
-        str(output),
-        "--force",
-    )
-    assert code == 0, forced
+    forced = await invoke("changes_export", plan_id=plan_id, output=str(output), force=True)
+    assert forced["ok"] is True, forced
 
 
-def test_tampered_plan_bundle_is_rejected(invoke, tmp_path) -> None:
-    spec = tmp_path / "tampered-results.json"
-    spec.write_text(json.dumps({"table_id": TABLE, "assay_results": [record()]}))
-    code, planned = invoke(
-        "changes", "plan", "--entry", ENTRY_ID, "--family", "results", "--spec", str(spec)
-    )
-    assert code == 0, planned
+async def test_tampered_plan_bundle_is_rejected(invoke, tmp_path) -> None:
+    plan_id = await _preview(invoke, [record()])
     output = tmp_path / "tampered-bundle.json"
-    code, exported = invoke("changes", "export", planned["data"]["id"], "--output", str(output))
-    assert code == 0, exported
+    exported = await invoke("changes_export", plan_id=plan_id, output=str(output))
+    assert exported["ok"] is True, exported
     bundle = json.loads(output.read_text())
     bundle["plan"]["after"]["client_record_ids"] = ["tampered"]
     output.write_text(json.dumps(bundle))
 
-    code, response = invoke("results", "verify", str(output))
-
-    assert code == 2
+    response = await invoke("results_verify", plan_id=str(output))
     assert response["error"]["code"] == "validation_error"
     assert "checksum does not match" in response["error"]["message"]
 
 
-def test_plan_file_without_journal_explains_how_to_export(invoke, tmp_path) -> None:
-    spec = tmp_path / "missing-journal-results.json"
-    spec.write_text(json.dumps({"table_id": TABLE, "assay_results": [record()]}))
-    code, planned = invoke(
-        "changes", "plan", "--entry", ENTRY_ID, "--family", "results", "--spec", str(spec)
-    )
-    assert code == 0, planned
+async def test_plan_file_without_journal_explains_how_to_export(invoke, runtime, tmp_path) -> None:
+    plan_id = await _preview(invoke, [record()])
     plan_file = tmp_path / "plan-without-journal.json"
-    shutil.copyfile(ConfigStore().plans_dir / f"{planned['data']['id']}.json", plan_file)
+    shutil.copyfile(runtime.repository.config.plans_dir / f"{plan_id}.json", plan_file)
 
-    code, response = invoke("results", "pending", "--plan", str(plan_file))
-
-    assert code == 2
+    response = await invoke("results_pending", plan_id=str(plan_file))
+    assert response["error"]["code"] == "validation_error"
     assert "journal is missing" in response["error"]["message"]
-    assert "changes export" in response["error"]["message"]
+    assert "changes_export" in response["error"]["message"]
 
 
 async def test_plan_bundle_rejects_invalid_structure_and_checksums(runtime, tmp_path) -> None:
@@ -846,7 +808,7 @@ async def test_verify_links_the_entry_in_next_step(runtime, fake) -> None:
 
 
 def test_pending_next_step_links_the_entry_when_a_web_url_is_known() -> None:
-    url = "https://your-tenant-dev.benchling.com/benchling/f/lib_abc123-n/etr_abc123-s/edit"
+    url = entry_web_url(ENTRY_ID)
     step = readback.pending_next_step(1, entry_id=ENTRY_ID, web_url=url)
     assert step is not None and f"entry {ENTRY_ID} at {url}" in step
     assert " at " not in (readback.pending_next_step(1, entry_id=ENTRY_ID) or "")

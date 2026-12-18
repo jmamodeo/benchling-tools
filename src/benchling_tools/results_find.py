@@ -1,11 +1,11 @@
-"""``results find``: results of one schema matched by field value, grouped by entry.
+"""``results_find``: results of one schema matched by field value, grouped by entry.
 
 Benchling has no server-side filter on a text field value of a result: V3
 ``GET /result/items`` filters by schema, entry, creator, project, created and
 modified time, id and link values only. So this read sends the filters the API
 does support (``schema.eq``, ``createdAt.gte``/``createdAt.lte``, ``project.eq``,
 ``creator.anyOf``), pages through the results, and evaluates each
-``--where FIELD=VALUE`` locally.
+``where FIELD=VALUE`` locally.
 
 The V3 list is used, not V2 ``GET /assay-results``, because it filters by project
 and creator and returns the entry of each result. A pending result has no entry
@@ -16,7 +16,7 @@ checked on a live tenant.
 The scan is bounded: at most ``max_pages`` pages of 100 results. When Benchling
 still has more pages after that, the reply says the scan was cut short
 (``complete`` false, ``truncated`` true, ``next_token`` and ``limit_note``), and
-``--cursor`` continues it. The limit applies to each source: the V3 list, then
+``cursor`` continues it. The limit applies to each source: the V3 list, then
 the V2 list read for pending results.
 """
 
@@ -55,7 +55,7 @@ DEFAULT_MAX_PAGES = 20
 MAX_PAGES_LIMIT = 200
 
 FIND_NOTE = (
-    "--where is evaluated client-side over the results read, because Benchling has no "
+    "where is evaluated client-side over the results read, because Benchling has no "
     "server-side filter on text field values. A result without an entry is pending: it "
     "is not in a results table until a person accepts it."
 )
@@ -71,23 +71,23 @@ def _cursor_state(cursor: object) -> dict[str, Any]:
         padded = cursor + "=" * (-len(cursor) % 4)
         state = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
     except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
-        raise ValidationError("cursor is not a next_token from results find") from exc
+        raise ValidationError("cursor is not a next_token from results_find") from exc
     if not isinstance(state, dict) or state.get("kind") != "results_find":
-        raise ValidationError("cursor is not a next_token from results find")
+        raise ValidationError("cursor is not a next_token from results_find")
     for key in ("v3", "v2"):
         if state.get(key) is not None and not isinstance(state.get(key), str):
-            raise ValidationError("cursor is not a next_token from results find")
+            raise ValidationError("cursor is not a next_token from results_find")
     for key in ("v3_done", "v2_done"):
         if key in state and not isinstance(state[key], bool):
-            raise ValidationError("cursor is not a next_token from results find")
+            raise ValidationError("cursor is not a next_token from results_find")
     # Every next_token this command returns has all of these keys, so a cursor
     # without one was cut or edited. Reading a missing key as its default would
     # restart a source or forget the results already reported, and repeat them.
     if any(key not in state for key in ("v3", "v2", "v3_done", "v2_done", "seen")):
-        raise ValidationError("cursor is not a next_token from results find")
+        raise ValidationError("cursor is not a next_token from results_find")
     seen = state["seen"]
     if not isinstance(seen, list) or any(not isinstance(item, str) for item in seen):
-        raise ValidationError("cursor is not a next_token from results find")
+        raise ValidationError("cursor is not a next_token from results_find")
     return state
 
 
@@ -213,7 +213,7 @@ def _named_values(record: dict[str, Any]) -> dict[str, list[Any]]:
 
 
 class _Fields:
-    """Resolve ``--where`` fields against one result schema's field definitions."""
+    """Resolve ``where`` fields against one result schema's field definitions."""
 
     def __init__(self, definitions: list[dict[str, Any]]) -> None:
         self.definitions = definitions
@@ -532,7 +532,7 @@ async def find_results(
             f"The scan stopped at max_pages={max_pages} pages per source "
             f"({scanned} results read from the V3 list, {v2_scanned} from the V2 list) "
             "and Benchling has more results for these filters. The groups above cover only "
-            "the results read. Narrow the scan with --created-after, --created-before, "
-            "--project or --creator, raise --max-pages, or continue with --cursor NEXT_TOKEN."
+            "the results read. Narrow the scan with created_after, created_before, "
+            "project or creator, raise max_pages, or pass next_token as cursor."
         )
     return result

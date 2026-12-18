@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 
 import httpx
 import pytest
-from conftest import runtime_for
-from typer.testing import CliRunner
 
-from benchling_tools import cli
 from benchling_tools.blob_download import download_blob
 from benchling_tools.errors import ConflictError, NotFoundError, UpstreamError, ValidationError
 
@@ -84,37 +80,35 @@ async def test_verified_download(runtime, fake, files, identifier, tmp_path):
     assert fake.writes() == []
 
 
-def test_cli_download_unverified_and_mismatches(benchling_env, fake, files, monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-    runner = CliRunner()
+async def test_mcp_download_unverified_and_mismatches(invoke, fake, files, tmp_path):
     output = tmp_path / "output"
-    args = ["blob", "download", BLOB, "--output", str(output), "--env", "sandbox"]
-    for flags, code in [
-        (["--expect-size", "1"], "size_mismatch"),
-        (["--expect-sha256", "0" * 64], "checksum_mismatch"),
-        (["--expect-md5", "0" * 32], "checksum_mismatch"),
+    args = {"blob_id": BLOB, "output": str(output)}
+    for checks, code in [
+        ({"expect_size": 1}, "size_mismatch"),
+        ({"expect_sha256": "0" * 64}, "checksum_mismatch"),
+        ({"expect_md5": "0" * 32}, "checksum_mismatch"),
     ]:
-        result = runner.invoke(cli.app, args + flags)
-        assert json.loads(result.stdout)["error"]["code"] == code
+        result = await invoke("blob_download", **args, **checks)
+        assert result["error"]["code"] == code
         assert not output.exists()
         assert not list(tmp_path.glob(".benchling-tools-*"))
     reference = tmp_path / "reference"
     reference.write_bytes(b"x" * len(DATA))
-    result = runner.invoke(cli.app, args + ["--compare", str(reference)])
-    assert json.loads(result.stdout)["error"]["code"] == "checksum_mismatch"
+    result = await invoke("blob_download", **args, compare=str(reference))
+    assert result["error"]["code"] == "checksum_mismatch"
     assert not output.exists()
-    result = runner.invoke(cli.app, args)
-    payload = json.loads(result.stdout)
-    assert result.exit_code == 0
+    payload = await invoke("blob_download", **args)
+    assert payload["ok"] is True
     assert payload["data"]["verified"] is False
-    assert "--compare" in payload["data"]["verification_hint"]
+    assert "compare" in payload["data"]["verification_hint"]
     assert output.read_bytes() == DATA
-    result = runner.invoke(cli.app, args)
-    assert json.loads(result.stdout)["error"]["code"] == "conflict"
-    result = runner.invoke(cli.app, args + ["--force", "--expect-size", "1"])
-    assert json.loads(result.stdout)["error"]["code"] == "size_mismatch"
+    result = await invoke("blob_download", **args)
+    assert result["error"]["code"] == "conflict"
+    result = await invoke("blob_download", **args, force=True, expect_size=1)
+    assert result["error"]["code"] == "size_mismatch"
     assert output.read_bytes() == DATA
-    assert runner.invoke(cli.app, args + ["--force"]).exit_code == 0
+    assert (await invoke("blob_download", **args, force=True))["ok"] is True
+    assert fake.writes() == []
 
 
 async def test_invalid_and_missing_ids(runtime, files):

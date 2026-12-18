@@ -1,7 +1,6 @@
 """Typed change specifications for the MCP changes_plan tool.
 
-The CLI still passes the JSON object through to the planner. MCP validates the
-same shapes first and returns a validation_error envelope when one does not match.
+Validate before calling the planner so invalid specs return a validation_error envelope.
 """
 
 from __future__ import annotations

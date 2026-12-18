@@ -1,115 +1,56 @@
 from __future__ import annotations
 
-import os
-import re
-
 import httpx
-import keyring
 import pytest
 import pytest_asyncio
 from fake_benchling import TENANT, FakeBenchling
-from memory_keyring import MemoryKeyring
+from mcp.shared.memory import create_connected_server_and_client_session as Client
 
 from benchling_tools.api import BenchlingAPI
 from benchling_tools.auth import AuthManager
-from benchling_tools.environment import EnvironmentConfigStore
-from benchling_tools.keychain import Keychain
-from benchling_tools.models import AuthMethod, Environment
+from benchling_tools.mcp_server import build_mcp_server
+from benchling_tools.models import Environment
 from benchling_tools.redact import clear_registered_secrets
-from benchling_tools.runtime import Runtime, RuntimePool
+from benchling_tools.runtime import Runtime
 
 SANDBOX_SECRET = "sandbox-client-secret"
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# Rich on GitHub Actions forces a terminal and can insert styling inside option
-# names such as --secret-stdin. These overrides plus ANSI stripping keep help
-# assertions independent of that rendering.
-_PLAIN_TERMINAL = {"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"}
-
-
-def plain_stdout(args: list[str]) -> str:
-    """Run the CLI and return stdout with ANSI escapes removed."""
-    from typer.testing import CliRunner
-
-    from benchling_tools import cli
-
-    result = CliRunner().invoke(cli.app, args, env=_PLAIN_TERMINAL)
-    return _ANSI.sub("", result.stdout)
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch) -> None:
+def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("BENCHLING_TOOLS_HOME", str(tmp_path / "app"))
-
-
-@pytest.fixture(autouse=True)
-def memory_keyring() -> MemoryKeyring:
-    """Install a fresh in-memory keychain and drop secrets tracked for redaction."""
+    for key in ("BENCHLING_TENANT_URL", "BENCHLING_CLIENT_ID", "BENCHLING_CLIENT_SECRET"):
+        monkeypatch.delenv(key, raising=False)
     clear_registered_secrets()
-    backend = MemoryKeyring()
-    keyring.set_keyring(backend)
-    yield backend
+    yield
     clear_registered_secrets()
-    keyring.set_keyring(keyring.backends.fail.Keyring())
 
 
-def configure_env(
-    name: str,
-    tenant_url: str,
-    client_id: str = "client",
-    secret: str | None = SANDBOX_SECRET,
-) -> Environment:
-    """Save a non-secret environment record and, when given, its keychain secret."""
-    environment = Environment(
-        name=name,
-        tenant_url=tenant_url,
-        auth_method=AuthMethod.CLIENT_CREDENTIALS,
-        client_id=client_id,
-    )
-    EnvironmentConfigStore().upsert(environment)
-    if secret is not None:
-        Keychain().set(name, secret)
-    return environment
+@pytest.fixture
+def benchling_env(monkeypatch) -> None:
+    monkeypatch.setenv("BENCHLING_TENANT_URL", TENANT)
+    monkeypatch.setenv("BENCHLING_CLIENT_ID", "client")
+    monkeypatch.setenv("BENCHLING_CLIENT_SECRET", SANDBOX_SECRET)
 
 
-def make_environment(name: str = "sandbox") -> Environment:
-    return Environment(
-        name=name,
-        tenant_url="https://tenant.benchling.com",
-        auth_method=AuthMethod.CLIENT_CREDENTIALS,
-        client_id="client",
-    )
-
-
-def make_api(handler, *, environment: Environment | None = None) -> BenchlingAPI:
-    environment = environment or make_environment()
-
-    def token(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, json={"access_token": "token", "token_type": "Bearer", "expires_in": 900}
-        )
-
-    auth = AuthManager(
-        {environment.name: "secret"}, http=httpx.Client(transport=httpx.MockTransport(token))
-    )
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return BenchlingAPI(environment, auth, http=client, max_read_attempts=1)
+def make_environment() -> Environment:
+    return Environment(tenant_url="https://tenant.benchling.com", client_id="client")
 
 
 def token_client() -> httpx.Client:
     def token(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
-            200, json={"access_token": "token", "token_type": "Bearer", "expires_in": 900}
+            200,
+            json={"access_token": "mock-access-token", "token_type": "Bearer", "expires_in": 900},
         )
 
     return httpx.Client(transport=httpx.MockTransport(token))
 
 
-@pytest.fixture
-def benchling_env(monkeypatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("BENCHLING_") and name != "BENCHLING_TOOLS_HOME":
-            monkeypatch.delenv(name)
-    configure_env("sandbox", TENANT, "client", SANDBOX_SECRET)
+def make_api(handler, *, environment: Environment | None = None) -> BenchlingAPI:
+    auth = AuthManager(SANDBOX_SECRET, http=token_client())
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return BenchlingAPI(environment or make_environment(), auth, http=client, max_read_attempts=1)
 
 
 @pytest.fixture
@@ -117,9 +58,8 @@ def fake() -> FakeBenchling:
     return FakeBenchling()
 
 
-def runtime_for(fake: FakeBenchling, env: str = "sandbox") -> Runtime:
+def runtime_for(fake: FakeBenchling) -> Runtime:
     return Runtime(
-        env,
         auth_http=token_client(),
         async_http=httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)),
         download_transport=httpx.MockTransport(fake.handler),
@@ -133,8 +73,37 @@ async def runtime(benchling_env, fake):
     await active.close()
 
 
-@pytest_asyncio.fixture
-async def pool(benchling_env, fake):
-    runtimes = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
-    yield runtimes
-    await runtimes.close()
+class Session:
+    """Keep anyio cancel scopes inside each request rather than across fixture boundaries."""
+
+    def __init__(self, server) -> None:
+        self.server = server
+
+    async def call_tool(self, name, arguments):
+        async with Client(self.server._mcp_server) as active:
+            return await active.call_tool(name, arguments)
+
+    async def list_tools(self):
+        async with Client(self.server._mcp_server) as active:
+            return await active.list_tools()
+
+
+@pytest.fixture
+def client(runtime):
+    return Session(build_mcp_server(runtime))
+
+
+async def call(client, tool_name, **arguments):
+    result = await client.call_tool(tool_name, arguments)
+    assert result.isError is False, result
+    payload = result.structuredContent
+    assert set(payload) == {"schema_version", "ok", "data", "error", "meta"}
+    return payload
+
+
+@pytest.fixture
+def invoke(client):
+    async def invoke_tool(tool_name, **arguments):
+        return await call(client, tool_name, **arguments)
+
+    return invoke_tool

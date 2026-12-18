@@ -1,9 +1,9 @@
-"""Client-side ``--where FIELD=VALUE`` filters over results-table rows.
+"""Client-side ``where FIELD=VALUE`` filters over results-table rows.
 
 Benchling has no server-side filter on text field values. V3 ``GET /result/items``
 filters by entry, schema, creator, project, time, id and link values only, and
 V2 ``GET /assay-results`` by schema, time, entity, storage, run and id. So a
-text ``--where`` is evaluated here, over the rows of
+text ``where`` is evaluated here, over the rows of
 ``GET /document-part-results-table/{id}/rows/items``. Pending results are not
 table rows until a person accepts them, so they are never counted.
 
@@ -19,7 +19,6 @@ never match.
 from __future__ import annotations
 
 import json
-import shlex
 from typing import Any
 
 from .capacity import is_placeholder_row
@@ -29,10 +28,10 @@ from .plans.fields import _resolve_field
 from .services import BenchlingService
 
 WHERE_NOTE = (
-    "--where is evaluated client-side over accepted table rows, because Benchling has no "
+    "where is evaluated client-side over accepted table rows, because Benchling has no "
     "server-side filter on text field values. Pending results are not table rows and are "
-    "not counted. To see them, use results list --include-pending or results pending (each "
-    "given the entry), results diff --include-pending, or results verify --payload FILE."
+    "not counted. To see them, use results_pending, set include_pending on results_list "
+    "or results_diff, or call results_verify with an inline payload."
 )
 
 
@@ -183,13 +182,13 @@ def row_matches(row: dict[str, Any], bound: list[tuple[int, str]]) -> bool:
 async def filter_page(
     service: BenchlingService, page: dict[str, Any], conditions: list[tuple[str, str]]
 ) -> dict[str, Any]:
-    """Keep only the rows of one ``results rows`` page that match every condition.
+    """Keep only the rows of one ``results_rows`` page that match every condition.
 
     Adds ``scanned`` (rows on the page) and ``matched``. ``next_token`` still
     pages the underlying table. The filter covers only this page, so the reply
     says so: ``where_scope`` is ``"page"``, ``complete`` is false while a next
-    page exists, and then ``where_scope_note`` points at ``results tables
-    --where`` for whole-table counts. An unknown field is a validation error.
+    page exists, and then ``where_scope_note`` points at ``results_tables
+    where`` for whole-table counts. An unknown field is a validation error.
     """
     definitions = await table_fields(
         service, page.get("column_definitions"), page.get("result_schema_id"), {}
@@ -210,13 +209,11 @@ async def filter_page(
     page["where_scope"] = "page"
     page["complete"] = complete
     if not complete:
-        flags = " ".join(
-            f"--where {shlex.quote(f'{field}={value}')}" for field, value in conditions
-        )
+        filters = [f"{field}={value}" for field, value in conditions]
         page["where_scope_note"] = (
-            f"--where filtered this page only ({len(kept)} of {len(items)} rows read match); "
+            f"where filtered this page only ({len(kept)} of {len(items)} rows read match); "
             "more rows follow (next_token). For whole-table counts run "
-            f"`results tables ENTRY {flags}`, or page on with --cursor."
+            f"results_tables with where={json.dumps(filters)}, or page on with cursor."
         )
     return page
 

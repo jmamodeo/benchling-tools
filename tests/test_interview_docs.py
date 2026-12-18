@@ -1,4 +1,4 @@
-"""Interview-readiness docs stay present, fixture-only, and tied to the demo cast."""
+"""Keep the setup examples, safety documentation and offline MCP demo consistent."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+SETUP = (ROOT / "docs" / "setup.md").read_text(encoding="utf-8")
 DEMO = (ROOT / "docs" / "demo.md").read_text(encoding="utf-8")
 ARCHITECTURE = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
 THREAT = (ROOT / "docs" / "threat-model.md").read_text(encoding="utf-8")
 CAST = (ROOT / "docs" / "demo.cast").read_text(encoding="utf-8")
 
-_PLAN_ID = re.compile(r"\b[0-9a-f]{32}\b")
 _URL = re.compile(r"https://[^\s)`]+")
 _ALLOWED_HOSTS = {
     "your-tenant.benchling.com",
@@ -27,6 +27,7 @@ _ALLOWED_HOSTS = {
     "keepachangelog.com",
     "semver.org",
     "docs.astral.sh",
+    "pypi.org",
 }
 
 
@@ -56,33 +57,39 @@ def test_threat_model_covers_the_four_risks() -> None:
         "replay",
         "write",
         "agent",
-        "--allow-writes",
+        "plaintext",
+        "approval",
+        "tenant",
         "checksum",
         "idempotency",
     ):
         assert phrase in lowered
-    assert "ChangePlanner._check_plan_scope" in THREAT
+    assert "PlanRepository._verify_plan" in THREAT
     assert "BenchlingAPI.request" in THREAT
     assert "plans/result_update.py" in THREAT
 
 
-def test_readme_embeds_the_fixture_demo() -> None:
-    assert "![Scripted playback of the offline fixture demo:" in README
-    assert "(docs/demo.gif)" in README
+def test_client_configs_launch_one_stdio_server_with_placeholders() -> None:
+    for text in (README, SETUP):
+        block = re.search(r"```json\n(.*?)\n```", text, re.DOTALL)
+        assert block
+        servers = json.loads(block.group(1))["mcpServers"]
+        (server,) = servers.values()
+        assert server["command"] == "uvx"
+        assert server["args"] == ["benchling-tools"]
+        assert server["env"] == {
+            "BENCHLING_TENANT_URL": "https://your-tenant.benchling.com",
+            "BENCHLING_CLIENT_ID": "your-client-id",
+            "BENCHLING_CLIENT_SECRET": "your-client-secret",
+        }
+        assert "plaintext" in text.casefold()
+
+
+def test_readme_links_the_offline_mcp_demo() -> None:
     assert "(docs/demo.md)" in README
-    assert "![Scripted playback of the offline fixture demo:" in DEMO
     assert "(demo.gif)" in DEMO
     assert "(demo.cast)" in DEMO
-    assert "not a capture from the asciinema recorder" in DEMO
-    start = DEMO.index("<!-- demo-transcript:start -->")
-    end = DEMO.index("<!-- demo-transcript:end -->")
-    transcript = DEMO[start:end]
-    assert "remote writes so far: 0" in transcript
-    assert "MCP writes are disabled for demo" in transcript
-    cast_ids = set(_PLAN_ID.findall(CAST))
-    transcript_ids = set(_PLAN_ID.findall(transcript))
-    assert cast_ids
-    assert cast_ids == transcript_ids
+    assert "scripts/demo.py" in DEMO
 
 
 def test_cast_is_asciinema_v2_from_the_fixture() -> None:
@@ -92,18 +99,24 @@ def test_cast_is_asciinema_v2_from_the_fixture() -> None:
     assert parsed["title"] == "benchling-tools fixture demo"
     assert "USER" not in parsed.get("env", {})
     assert events
-    payload = "\n".join(json.loads(line)[2] for line in events)
+    payload = "".join(json.loads(line)[2] for line in events)
+    transcript = DEMO.split("<!-- demo-transcript:start -->", 1)[1].split(
+        "<!-- demo-transcript:end -->", 1
+    )[0]
+    assert transcript.split("```console\n", 1)[1].split("\n```", 1)[0] in payload
+    assert "> entry_inspect" in payload
+    assert payload.index("> changes_plan") < payload.index("> changes_apply")
+    assert "remote writes so far: 0" in payload
     assert "remote writes in total: 1" in payload
     assert "Entry version changed after the plan was created" in payload
     assert "Plan has already been applied or attempted" in payload
-    assert "client_secret" not in payload
-    assert "access_token" not in payload
+    for forbidden in ("client_secret", "access_token", "fixture-secret", "fixture-token"):
+        assert forbidden not in payload
     gif = ROOT / "docs" / "demo.gif"
     assert gif.read_bytes()[:6] == b"GIF89a"
 
 
 def test_new_docs_use_placeholder_hosts_only() -> None:
-    demo = README.split("## Demo", 1)[1].split("## Install", 1)[0]
-    combined = "\n".join([ARCHITECTURE, THREAT, CAST, demo, DEMO])
+    combined = "\n".join([ARCHITECTURE, THREAT, CAST, README, SETUP, DEMO])
     unexpected = _hosts(combined) - _ALLOWED_HOSTS
     assert unexpected == set()

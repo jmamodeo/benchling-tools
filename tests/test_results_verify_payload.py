@@ -5,11 +5,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID, entry_web_url
-from typer.testing import CliRunner
 
-from benchling_tools import cli
 from benchling_tools.errors import ValidationError
 from benchling_tools.plans import planner as planner_module
 from benchling_tools.plans import readback
@@ -253,55 +250,35 @@ def test_payload_batches_group_by_schema_with_payload_row_indexes() -> None:
     assert readback.payload_batches([result(1)])[0]["table_id"] is None
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args, stdin=None):
-        response = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"], input=stdin)
-        return response.exit_code, json.loads(response.stdout)
-
-    return run
-
-
-def test_cli_verifies_a_payload_file_and_stdin(invoke, fake, tmp_path) -> None:
+@pytest.mark.parametrize("payload", [{"tableId": TABLE, "assayResults": [result(1)]}, [result(1)]])
+async def test_mcp_verifies_an_inline_payload(invoke, fake, payload) -> None:
     sdk_push(fake, [result(1)])
-    body = {"tableId": TABLE, "assayResults": [result(1)]}
-    path = tmp_path / "body.json"
-    path.write_text(json.dumps(body))
-
-    code, printed = invoke("results", "verify", "--payload", str(path), "--created-after", AFTER)
-    stdin_code, from_stdin = invoke(
-        "results", "verify", "--payload", "-", "--created-after", AFTER, stdin=json.dumps(body)
-    )
-
-    assert code == stdin_code == 0
-    assert printed["data"]["ok"] is True and printed["data"]["counts"]["matched"] == 1
-    assert from_stdin["data"] == printed["data"]
+    reply = await invoke("results_verify", payload=payload, created_after=AFTER)
+    assert reply["ok"] is True, reply
+    assert reply["data"]["ok"] is True and reply["data"]["counts"]["matched"] == 1
+    assert fake.writes() == []
 
 
 @pytest.mark.parametrize(
     "args",
     [
-        ("results", "verify"),
-        ("results", "verify", "0" * 32, "--payload", "body.json"),
-        ("results", "verify", "0" * 32, "--id", "x"),
-        ("results", "verify", "0" * 32, "--created-after", AFTER),
+        {},
+        {"plan_id": "0" * 32, "payload": [result(1)]},
+        {"plan_id": "0" * 32, "result_ids": ["x"]},
+        {"plan_id": "0" * 32, "created_after": AFTER},
     ],
 )
-def test_cli_needs_exactly_one_of_plan_or_payload(invoke, fake, args) -> None:
-    code, printed = invoke(*args)
-    assert code != 0
-    assert printed["error"]["code"] == "validation_error"
+async def test_mcp_needs_exactly_one_of_plan_or_payload(invoke, fake, args) -> None:
+    reply = await invoke("results_verify", **args)
+    assert reply["ok"] is False
+    assert reply["error"]["code"] == "validation_error"
     assert fake.calls == []
 
 
-def test_cli_unreadable_payload_does_not_echo_its_content(invoke, tmp_path) -> None:
-    path = tmp_path / "body.json"
-    path.write_text('{"assayResults": [secret-looking-value')
-
-    code, printed = invoke("results", "verify", "--payload", str(path), "--created-after", AFTER)
-
-    assert code != 0 and printed["error"]["code"] == "validation_error"
-    assert printed["error"]["message"] == "Could not read --payload"
-    assert "secret-looking-value" not in json.dumps(printed)
+async def test_mcp_invalid_payload_does_not_echo_its_content(invoke, fake) -> None:
+    reply = await invoke(
+        "results_verify", payload={"assayResults": ["secret-looking-value"]}, created_after=AFTER
+    )
+    assert reply["error"]["code"] == "validation_error"
+    assert "secret-looking-value" not in json.dumps(reply)
+    assert fake.calls == []

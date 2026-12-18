@@ -9,12 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import cli
-from benchling_tools.config import ConfigStore
 from benchling_tools.errors import ConflictError, PartialCompletionError, ValidationError
 from benchling_tools.plans import blobs
 from benchling_tools.plans.repository import checksum_for
@@ -50,8 +46,8 @@ def _write(path: Path, data: bytes) -> Path:
     return path
 
 
-def _sidecars() -> list[Path]:
-    directory = ConfigStore().uploads_dir
+def _sidecars(runtime) -> list[Path]:
+    directory = runtime.repository.config.uploads_dir
     return sorted(directory.iterdir()) if directory.exists() else []
 
 
@@ -84,7 +80,7 @@ async def test_preview_hashes_the_file_and_never_shows_its_path(
     assert value["local_file"]["ref"] == upload["ref"]
     assert planned.request["assay_results"][0]["fields"]["plot"]["value"] == value
     assert any("never retried" in warning for warning in planned.warnings)
-    [sidecar] = _sidecars()
+    [sidecar] = _sidecars(runtime)
     assert sidecar.stat().st_mode & 0o077 == 0
 
 
@@ -135,7 +131,7 @@ async def test_apply_uploads_once_then_links_the_blob_id(
     assert event["details"]["method"] == "single"
     assert journal["result"]["blobs"][0]["blob_id"] == BLOB_1
     assert str(tmp_path) not in json.dumps(applied)
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 async def test_all_batches_are_checked_before_upload(runtime, fake, tmp_path, attachments) -> None:
@@ -233,7 +229,7 @@ async def test_failed_result_create_reports_orphaned_blob(
     fake.fail("POST", "/assay-results:bulk-create", 400)
     with pytest.raises(PartialCompletionError) as caught:
         await runtime.planner.apply(planned.id)
-    assert caught.value.exit_code == 8
+    assert caught.value.code == "partial_or_unknown_completion"
     assert caught.value.details["journal"]["status"] == "partial"
     assert caught.value.details["orphaned_blob_ids"] == [BLOB_1]
     assert "uploaded but are unlinked" in caught.value.details["next_step"]
@@ -357,7 +353,7 @@ async def test_failed_part_aborts_the_upload_and_writes_no_result(
     assert ("abort_blob_upload", "succeeded") in stages
     assert ("upload_blob", "unknown") in stages
     assert ("create_results", "unknown") in stages
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 async def test_rejected_single_upload_fails_without_retry_or_result(
@@ -390,7 +386,7 @@ async def test_file_over_the_size_cap_is_refused(
     assert "big.bin is 5 bytes. The upload limit is 4 bytes" in raised.value.message
     assert str(tmp_path) not in json.dumps(raised.value.details)
     assert fake.writes() == []
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 async def test_files_over_the_plan_total_are_refused_and_staging_is_undone(
@@ -407,7 +403,7 @@ async def test_files_over_the_plan_total_are_refused_and_staging_is_undone(
             _upload({"plot": {"value": [{"file": str(first)}, {"file": str(second)}]}}),
         )
     assert "total at most 5 bytes" in raised.value.message
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 async def test_file_changed_after_preview_is_a_conflict(
@@ -422,7 +418,7 @@ async def test_file_changed_after_preview_is_a_conflict(
         await runtime.planner.apply(planned.id)
     assert "raw.bin is missing or changed" in raised.value.message
     assert fake.writes() == []
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 @pytest.mark.parametrize(
@@ -446,13 +442,15 @@ async def test_unusable_file_references_are_refused(
     assert message in json.dumps(raised.value.details) + raised.value.message
     assert str(tmp_path) not in json.dumps(raised.value.details)
     assert fake.writes() == []
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
-async def test_files_in_the_state_directory_are_refused(runtime, fake, attachments) -> None:
-    config = ConfigStore()
+@pytest.mark.parametrize("location", ["current", "other", "legacy"])
+async def test_files_in_the_state_directory_are_refused(runtime, attachments, location) -> None:
+    config = runtime.repository.config
     config.ensure()
-    secret = _write(config.root / "environments.json", b"{}")
+    directory = {"current": config.root, "other": config.home / "other", "legacy": config.home}
+    secret = _write(directory[location] / "private.json", b"{}")
     with pytest.raises(ValidationError) as raised:
         await runtime.planner.plan(
             ENTRY_ID, "results", _upload({"plot": {"value": {"file": str(secret)}}})
@@ -469,7 +467,7 @@ async def test_file_reference_needs_an_attachment_field(
             ENTRY_ID, "results", _upload({"note": {"value": {"file": str(path)}}})
         )
     assert "Only attachment fields accept a local file" in json.dumps(raised.value.details)
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 async def test_a_supplied_descriptor_is_not_trusted(runtime, fake, attachments) -> None:
@@ -552,7 +550,7 @@ async def test_csv_update_uploads_a_file_cell_and_patches_the_blob_id(
         "schemaFields": {"assayfield_plot": {"value": BLOB_1}}
     }
     assert applied["journal"]["result"]["blobs"][0]["blob_id"] == BLOB_1
-    assert _sidecars() == []
+    assert _sidecars(runtime) == []
 
 
 async def test_get_blob_reads_metadata_only(runtime, fake) -> None:
@@ -579,8 +577,7 @@ async def test_get_blob_reads_metadata_only(runtime, fake) -> None:
         await runtime.service.get_blob(" ")
 
 
-def test_cli_blob_get(benchling_env, fake, monkeypatch) -> None:
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
+async def test_mcp_blob_get(invoke, fake) -> None:
     fake.blobs[BLOB_1] = {
         "id": BLOB_1,
         "name": "plot.png",
@@ -588,8 +585,7 @@ def test_cli_blob_get(benchling_env, fake, monkeypatch) -> None:
         "mimeType": "image/png",
         "uploadStatus": "COMPLETE",
     }
-    result = CliRunner().invoke(cli.app, ["blob", "get", BLOB_1, "--env", "sandbox"])
-    payload = json.loads(result.stdout)
-    assert result.exit_code == 0
+    payload = await invoke("blob_get", blob_id=BLOB_1)
+    assert payload["ok"] is True
     assert payload["data"]["name"] == "plot.png"
     assert fake.writes() == []

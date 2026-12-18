@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,20 +15,19 @@ from .tls import verified_context
 
 
 class AuthManager:
-    """Client-credentials auth with an in-memory, per-environment token cache."""
+    """Client-credentials auth with an in-memory token cache for this tenant."""
 
     def __init__(
         self,
-        secrets: Mapping[str, str],
+        secret: str,
         *,
         http: httpx.Client | None = None,
     ) -> None:
-        self.secrets = dict(secrets)
-        for secret in self.secrets.values():
-            register_secret(secret)
+        self._secret = secret
+        register_secret(secret)
         self.http = http or httpx.Client(timeout=30.0, verify=verified_context())
         self._owns_http = http is None
-        self._app_tokens: dict[tuple[str, str, str | None], TokenBundle] = {}
+        self._app_tokens: dict[tuple[str, str], TokenBundle] = {}
         self._app_lock = threading.Lock()
 
     def close(self) -> None:
@@ -46,39 +44,32 @@ class AuthManager:
 
     def status(self, environment: Environment) -> dict[str, Any]:
         """Describe credential state without network calls or exposing secrets."""
-        bundle = self._app_tokens.get(
-            (environment.name, environment.base_url, environment.client_id)
-        )
-        secret_present = bool(self.secrets.get(environment.name))
+        bundle = self._app_tokens.get((environment.base_url, environment.client_id))
         return {
-            "env": environment.name,
             "method": environment.auth_method.value,
-            "configured": bool(environment.client_id and secret_present),
-            "secret_present": secret_present,
-            "tenant_url": environment.base_url,
-            "client_id": environment.client_id,
-            "credential_source": "keyring",
+            "configured": bool(self._secret),
+            "missing": [] if self._secret else ["BENCHLING_CLIENT_SECRET"],
+            "credential_source": "environment",
             "identity": "app",
             "access_token_cached": bundle.usable() if bundle else False,
         }
 
     def _app_headers(self, environment: Environment) -> dict[str, str]:
         # Client credentials issue no refresh token. A long-lived MCP process
-        # requests a new access token on expiry; each CLI has its own cache.
+        # requests a new access token on expiry.
         with self._app_lock:
-            cache_key = (environment.name, environment.base_url, environment.client_id)
+            cache_key = (environment.base_url, environment.client_id)
             bundle = self._app_tokens.get(cache_key)
             if bundle and bundle.usable():
                 return {"Authorization": f"Bearer {bundle.access_token}"}
-            secret = self.secrets.get(environment.name)
-            if not secret or not environment.client_id:
-                raise AuthenticationError("App client credentials are missing")
+            if not self._secret:
+                raise AuthenticationError("Missing BENCHLING_CLIENT_SECRET")
             payload = self._token_request(
                 environment,
                 {
                     "grant_type": "client_credentials",
                     "client_id": environment.client_id,
-                    "client_secret": secret,
+                    "client_secret": self._secret,
                 },
             )
             bundle = self._bundle(payload)
@@ -88,7 +79,7 @@ class AuthManager:
             return {"Authorization": f"Bearer {bundle.access_token}"}
 
     def _token_request(self, environment: Environment, data: dict[str, str]) -> dict[str, Any]:
-        identity = {"env": environment.name, "tenant_url": environment.base_url}
+        identity = {"tenant_url": environment.base_url}
         try:
             response = self.http.post(
                 f"{environment.base_url}/oauth/token",

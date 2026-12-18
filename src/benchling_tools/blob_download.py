@@ -191,7 +191,5 @@ async def download_blob(
     if isinstance(metadata.get("blobId"), str):
         summary["blob_id"] = metadata["blobId"]
     if not summary["verified"]:
-        summary["verification_hint"] = (
-            "Use --expect-sha256, --expect-md5, --expect-size or --compare."
-        )
+        summary["verification_hint"] = "Use expect_sha256, expect_md5, expect_size or compare."
     return summary

@@ -8,9 +8,9 @@ from benchling_tools.auth import AuthManager
 from benchling_tools.errors import AuthenticationError, UpstreamError
 
 
-def auth_for(handler, secrets=None) -> AuthManager:
+def auth_for(handler, secret="test-client-secret") -> AuthManager:
     return AuthManager(
-        {"sandbox": "secret"} if secrets is None else secrets,
+        secret,
         http=httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
@@ -31,12 +31,11 @@ def test_unreachable_tenant_keeps_the_ssl_reason_and_names_the_url() -> None:
     assert "SSL" not in message
     assert "CERTIFICATE_VERIFY_FAILED" in reason
     assert "wrong.example" in reason
-    assert caught.value.details["env"] == "sandbox"
     assert caught.value.details["tenant_url"] == "https://tenant.benchling.com"
 
 
 def test_missing_secret_is_an_authentication_error() -> None:
-    auth = auth_for(lambda request: pytest.fail("no token request expected"), secrets={})
+    auth = auth_for(lambda request: pytest.fail("no token request expected"), secret="")
     with pytest.raises(AuthenticationError):
         auth.headers(make_environment())
     assert auth.status(make_environment())["configured"] is False

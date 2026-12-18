@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import shlex
 import uuid
 from copy import deepcopy
 from pathlib import Path
@@ -40,7 +38,7 @@ from .result_update import ResultUpdatePlanning, request_is_result_update
 
 RESULTS_TABLE_ORDER = (
     "The results table must exist in the entry before results can be written to it: "
-    "check with results tables ENTRY, create a missing table with a document plan "
+    "check with results_tables, create a missing table with a document plan "
     "(an insert of a results_table part), then plan the results."
 )
 
@@ -95,8 +93,8 @@ def pending_results_next_step(
         f'Results are pending: Benchling has not added them to the result {noun} "{name}" '
         f"on {where} yet. {readback.PENDING_REVIEW} Until then they do not appear in "
         "the table and cannot be updated with this toolkit, because an update needs a "
-        "result that is on the entry. Read them back with `results pending` or "
-        "`results verify`."
+        "result that is on the entry. Read them back with `results_pending` or "
+        "`results_verify`."
     )
 
 
@@ -164,14 +162,14 @@ class ResultsPlanning(ResultUpdatePlanning):
     async def _entry_pending_records(self, entry_id: str) -> list[dict[str, Any]]:
         """Pending records of this home's applied upload plans for the entry.
 
-        ``ChangePlanner`` provides it from the same read-back as ``results pending --entry``.
+        ``ChangePlanner`` provides it from the same read-back as ``results_pending entry``.
         """
         raise NotImplementedError
 
     async def results_table_capacity(
         self, entry_id: str, planned: dict[str, int], *, all_tables: bool = False
     ) -> dict[str, Any]:
-        """The capacity check shared by ``changes plan`` and ``results capacity``.
+        """The capacity check shared by ``changes_plan`` and ``results_capacity``.
 
         Reads each table's used rows, counts the still-pending records this home's
         applied upload plans put in it, and adds ``planned`` rows per ``strtbl_`` id.
@@ -264,7 +262,7 @@ class ResultsPlanning(ResultUpdatePlanning):
                             f"Entry {reference} has a results table for result schema "
                             f"{wanted[0]}: use its table_id "
                             f"({', '.join(item['table_id'] for item in matches)}) from "
-                            f"results tables {reference}."
+                            f"results_tables for {reference}."
                         ),
                     },
                 )
@@ -289,16 +287,6 @@ class ResultsPlanning(ResultUpdatePlanning):
                 }
             ],
         }
-        command = " ".join(
-            [
-                "benchling-tools changes plan --family document --entry",
-                shlex.quote(reference),
-                "--spec-json",
-                shlex.quote(json.dumps(document_spec, separators=(",", ":"))),
-                "--env",
-                shlex.quote(self.api.environment.name),
-            ]
-        )
         raise ResultsTableMissingError(
             f"Entry {reference} has no results table for result schema {label}. "
             "The results table must exist in the entry before results can be written to it.",
@@ -310,13 +298,14 @@ class ResultsPlanning(ResultUpdatePlanning):
                 "schema": {"id": schema_id, "name": schema_name},
                 "entry_tables": listed,
                 "document_spec": document_spec,
-                "command": command,
+                "tool": "changes_plan",
+                "arguments": {"entry": reference, "family": "document", "spec": document_spec},
                 "next_step": (
-                    f"Create the results table first with a document plan: {command} . "
+                    "Create the results table first with changes_plan using the supplied arguments. "
                     "That plan inserts a results_table part for this schema; it is a "
                     "separate write that needs its own approval, so apply it only after "
-                    "the person approves that write. Then run results tables "
-                    f"{reference} to read the new table_id (strtbl_…), put it in this "
+                    "the person approves that write. Then call results_tables "
+                    f"for {reference} to read the new table_id (strtbl_…), put it in this "
                     "spec, and plan the results again."
                 ),
             },

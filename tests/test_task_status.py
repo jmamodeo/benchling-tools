@@ -1,8 +1,9 @@
-"""`changes status --task`: read one Benchling task by ID with the plan-status poller."""
+"""Read one Benchling task by ID with the changes_status poller."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -29,7 +30,7 @@ async def test_succeeded_task_lists_created_result_ids_and_the_readback_step(run
     assert status["record_ids"] == ids
     assert status["record_v3_ids"] == [item["v3Id"] for item in CREATED]
     assert status["record_count"] == 3
-    assert "results pending --id " + " --id ".join(ids) in status["next_step"]
+    assert f"results_pending with result_ids={json.dumps(ids)}" in status["next_step"]
     assert status["remote_task"] == fake.tasks[TASK]
     assert "message" not in status and "errors" not in status
     assert fake.task_requests == [TASK]
@@ -41,7 +42,7 @@ async def test_next_step_names_at_most_twenty_result_ids(runtime, fake) -> None:
     fake.tasks[TASK] = {"status": "SUCCEEDED", "response": {"assayResults": records}}
     status = await runtime.planner.task_status(TASK)
     assert status["record_count"] == 25
-    assert status["next_step"].count("--id ") == 20
+    assert json.dumps([row["id"] for row in records[:20]]) in status["next_step"]
     assert records[19]["id"] in status["next_step"]
     assert records[20]["id"] not in status["next_step"]
     assert "first 20 of 25" in status["next_step"]
@@ -88,7 +89,7 @@ async def test_running_task_without_wait_says_to_wait(runtime, fake) -> None:
     status = await runtime.planner.task_status(TASK)
     assert status["result_state"] == "submission_running"
     assert status["timed_out"] is False
-    assert f"changes status --task {TASK} --wait" in status["next_step"]
+    assert f"changes_status with task_id={TASK} and wait=true" in status["next_step"]
     assert fake.task_requests == [TASK]
 
 

@@ -6,6 +6,7 @@ import types
 from pathlib import Path
 
 import pytest
+from fake_benchling import TENANT
 
 from benchling_tools import config
 from benchling_tools.config import ConfigStore, application_home
@@ -55,28 +56,29 @@ def test_windows_uses_appdata_with_profile_fallback(monkeypatch, tmp_path, clean
     assert application_home() == tmp_path / "roaming" / "benchling-tools"
 
 
-def test_store_layout_follows_root(tmp_path) -> None:
-    store = ConfigStore(tmp_path / "root")
-    assert (store.plans_dir, store.journals_dir, store.locks_dir) == (
-        tmp_path / "root" / "plans",
-        tmp_path / "root" / "journals",
-        tmp_path / "root" / "locks",
-    )
+def test_store_layout_is_tenant_specific(tmp_path) -> None:
+    store = ConfigStore(TENANT, home=tmp_path)
+    other = ConfigStore("https://other.example.invalid", home=tmp_path)
+    assert store.root.parent == other.root.parent == tmp_path
+    assert store.root != other.root
+    for path in (store.plans_dir, store.journals_dir, store.locks_dir, store.uploads_dir):
+        assert path.parent == store.root
     store.ensure()
+    assert not other.root.exists()
     assert sorted(path.name for path in store.root.iterdir()) == ["journals", "locks", "plans"]
 
 
 def test_default_store_uses_application_home(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("BENCHLING_TOOLS_HOME", str(tmp_path / "configured"))
-    assert ConfigStore().root == (tmp_path / "configured").resolve()
+    assert ConfigStore(TENANT).root.parent == (tmp_path / "configured").resolve()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_ensure_creates_private_directories_and_tightens_existing_ones(tmp_path) -> None:
-    root = tmp_path / "nested" / "app"
+    store = ConfigStore(TENANT, home=tmp_path / "nested" / "app")
+    root = store.root
     root.mkdir(parents=True, mode=0o755)
     root.chmod(0o755)
-    store = ConfigStore(root)
     store.ensure()
     store.ensure()
     for directory in (root, store.plans_dir, store.journals_dir, store.locks_dir):
@@ -88,6 +90,6 @@ def test_ensure_tolerates_filesystems_that_reject_chmod(monkeypatch, tmp_path) -
         raise PermissionError("not permitted")
 
     monkeypatch.setattr(Path, "chmod", refuse)
-    store = ConfigStore(tmp_path / "app")
+    store = ConfigStore(TENANT, home=tmp_path / "app")
     store.ensure()
     assert store.locks_dir.is_dir()

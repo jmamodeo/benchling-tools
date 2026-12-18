@@ -1,18 +1,12 @@
-"""--include-pending on results list and results diff: pending results from this home's plans."""
+"""include_pending on results_list and results_diff: pending results from this home's plans."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
-from conftest import runtime_for
-from fake_benchling import ENTRY_ID
-from mcp.shared.memory import create_connected_server_and_client_session as Client
-from typer.testing import CliRunner
+from fake_benchling import ENTRY_ID, TENANT
 
-from benchling_tools import cli, results_diff
+from benchling_tools import results_diff
 from benchling_tools.config import ConfigStore
-from benchling_tools.mcp_server import build_mcp_server
 
 TABLE = "strtbl_example"
 SCHEMA = "assaysch_abc123"
@@ -185,39 +179,25 @@ async def test_diff_skips_accepted_and_unplaced_pending_results(runtime, fake) -
     assert pending
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
-
-
-def _cli_upload(invoke, fake, tmp_path, records) -> list[str]:
-    spec = tmp_path / "results.json"
-    spec.write_text(json.dumps({"table_id": TABLE, "assay_results": records}))
-    code, planned = invoke(
-        "changes", "plan", "--entry", ENTRY_ID, "--family", "results", "--spec", str(spec)
-    )
-    assert code == 0, planned
-    code, applied = invoke("changes", "apply", planned["data"]["id"])
-    assert code == 0, applied
+async def _mcp_upload(invoke, fake) -> list[str]:
+    spec = {"table_id": TABLE, "assay_results": [record("B1", 15), record("C1", 20)]}
+    planned = await invoke("changes_plan", entry=ENTRY_ID, family="results", spec=spec)
+    assert planned["ok"] is True, planned
+    applied = await invoke("changes_apply", plan_id=planned["data"]["id"])
+    assert applied["ok"] is True, applied
     return fake.complete_upload()
 
 
-def test_cli_results_list_include_pending(invoke, fake, tmp_path) -> None:
-    first, second = _cli_upload(invoke, fake, tmp_path, [record("B1", 15), record("C1", 20)])
+async def test_mcp_results_list_include_pending(invoke, fake) -> None:
+    first, second = await _mcp_upload(invoke, fake)
     writes = len(fake.writes())
 
-    code, plain = invoke("results", "list", "--entry", ENTRY_ID)
-    assert code == 0, plain
+    plain = await invoke("results_list", entry=ENTRY_ID)
+    assert plain["ok"] is True, plain
     assert "pending" not in plain["data"]
 
-    code, reply = invoke("results", "list", "--entry", "EXP-1", "--include-pending")
-    assert code == 0, reply
+    reply = await invoke("results_list", entry="EXP-1", include_pending=True)
+    assert reply["ok"] is True, reply
     pending = reply["data"]["pending"]
     assert pending["sources"] == {"this_home": {"plans": 1, "count": 2}, "schema_window": None}
     assert pending["entry_id"] == ENTRY_ID
@@ -231,68 +211,50 @@ def test_cli_results_list_include_pending(invoke, fake, tmp_path) -> None:
     assert '"Assay results"' in pending["next_step"]
     assert reply["data"]["items"] == plain["data"]["items"]
 
-    code, page = invoke(
-        "results", "list", "--entry", ENTRY_ID, "--include-pending", "--page-size", "1"
-    )
-    assert code == 0, page
+    page = await invoke("results_list", entry=ENTRY_ID, include_pending=True, page_size=1)
     assert page["data"]["pending"]["count"] == 2
     assert len(page["data"]["pending"]["items"]) == 1
     assert page["data"]["pending"]["truncated"] is True
 
-    code, by_id = invoke(
-        "results", "list", "--entry", ENTRY_ID, "--include-pending", "--id", "result_up2"
+    by_id = await invoke(
+        "results_list", entry=ENTRY_ID, include_pending=True, result_ids=["result_up2"]
     )
-    assert code == 0, by_id
     assert [item["v2_id"] for item in by_id["data"]["pending"]["items"]] == [second]
 
-    code, other = invoke(
-        "results", "list", "--entry", ENTRY_ID, "--include-pending", "--schema", "assaysch_other"
+    other = await invoke(
+        "results_list", entry=ENTRY_ID, include_pending=True, schema_id="assaysch_other"
     )
-    assert code == 0, other
     assert other["data"]["pending"]["count"] == 0
     assert other["data"]["pending"]["next_step"] is None
 
-    code, refused = invoke("results", "list", "--include-pending")
-    assert code == 2 and refused["error"]["code"] == "validation_error"
+    refused = await invoke("results_list", include_pending=True)
+    assert refused["error"]["code"] == "validation_error"
     assert "include_pending needs entry" in refused["error"]["message"]
 
-    code, refused = invoke(
-        "results", "list", "--entry", ENTRY_ID, "--pending-created-after", "2026-11-19T00:00:00Z"
+    refused = await invoke(
+        "results_list", entry=ENTRY_ID, pending_created_after="2026-11-19T00:00:00Z"
     )
-    assert code == 2 and refused["error"]["code"] == "validation_error"
+    assert refused["error"]["code"] == "validation_error"
     assert "pending_created_after applies only with include_pending" in refused["error"]["message"]
     assert len(fake.writes()) == writes
 
 
 async def test_results_list_pending_without_plans_points_elsewhere(runtime, fake, tmp_path) -> None:
-    runtime.repository.config = ConfigStore(tmp_path / "empty-home")
+    runtime.repository.config = ConfigStore(TENANT, home=tmp_path / "empty-home")
     pending = await runtime.planner.results_list_pending(ENTRY_ID)
     assert pending["plans"] == [] and pending["items"] == [] and pending["count"] == 0
-    assert "results pending --plan BUNDLE.json" in pending["next_step"]
+    assert "results_pending" in pending["next_step"] and "plan_id" in pending["next_step"]
 
 
-def test_cli_results_diff_include_pending_writes_pending_columns(invoke, fake, tmp_path) -> None:
+async def test_mcp_results_diff_include_pending_writes_pending_columns(
+    invoke, fake, tmp_path
+) -> None:
     _tables(fake)
-    _cli_upload(invoke, fake, tmp_path, [record("B1", 15), record("C1", 20)])
+    await _mcp_upload(invoke, fake)
     path = tmp_path / "diff.csv"
-
-    code, reply = invoke(
-        "results",
-        "diff",
-        "--left",
-        ENTRY_ID,
-        "--right",
-        RERUN,
-        "--key",
-        "Note",
-        "--include-pending",
-        "--output",
-        str(path),
-        "--format",
-        "csv",
-    )
-
-    assert code == 0, reply
+    args = {"left": ENTRY_ID, "right": RERUN, "key": "Note", "file_format": "csv"}
+    reply = await invoke("results_diff", **args, include_pending=True, output=str(path))
+    assert reply["ok"] is True, reply
     assert reply["data"]["tables"][0]["counts"]["pending_left"] == 2
     lines = path.read_text().splitlines()
     assert lines[0].endswith(",left_pending,right_pending")
@@ -300,50 +262,24 @@ def test_cli_results_diff_include_pending_writes_pending_columns(invoke, fake, t
     assert lines[2].startswith("Assay results,only_left,C1,") and lines[2].endswith(",true,false")
 
     plain = tmp_path / "plain.csv"
-    code, reply = invoke(
-        "results",
-        "diff",
-        "--left",
-        ENTRY_ID,
-        "--right",
-        RERUN,
-        "--key",
-        "Note",
-        "-o",
-        str(plain),
-        "--format",
-        "csv",
-    )
-    assert code == 0, reply
+    reply = await invoke("results_diff", **args, output=str(plain))
+    assert reply["ok"] is True, reply
     assert plain.read_text().splitlines()[0].endswith(",left_barcode,right_barcode")
 
 
-async def test_mcp_tools_take_include_pending(pool, runtime, fake) -> None:
+async def test_mcp_tools_take_include_pending(client, invoke, runtime, fake) -> None:
     _tables(fake)
     await upload(runtime, fake, [record("B1", 15)])
-    server = build_mcp_server(pool)
-    async with Client(server._mcp_server) as client:
-        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        for name in ("results_list", "results_diff"):
-            assert "include_pending" in tools[name].inputSchema["properties"]
-            assert "pending_created_after" in tools[name].inputSchema["properties"]
-        listed = await client.call_tool(
-            "results_list", {"env": "sandbox", "entry": ENTRY_ID, "include_pending": True}
-        )
-        diffed = await client.call_tool(
-            "results_diff",
-            {
-                "env": "sandbox",
-                "left": ENTRY_ID,
-                "right": RERUN,
-                "key": "Note",
-                "include_pending": True,
-            },
-        )
-    listed_data = json.loads(listed.content[0].text)["data"]
-    assert listed_data["pending"]["count"] == 1
-    diffed_data = json.loads(diffed.content[0].text)["data"]
-    assert diffed_data["tables"][0]["counts"]["pending_left"] == 1
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    for name in ("results_list", "results_diff"):
+        assert "include_pending" in tools[name].inputSchema["properties"]
+        assert "pending_created_after" in tools[name].inputSchema["properties"]
+    listed = await invoke("results_list", entry=ENTRY_ID, include_pending=True)
+    assert listed["data"]["pending"]["count"] == 1
+    diffed = await invoke(
+        "results_diff", left=ENTRY_ID, right=RERUN, key="Note", include_pending=True
+    )
+    assert diffed["data"]["tables"][0]["counts"]["pending_left"] == 1
 
 
 WINDOW = "2026-11-19T00:00:30Z"
@@ -400,7 +336,7 @@ async def test_results_list_reads_the_schema_window_and_keeps_this_home(runtime,
 
 async def test_schema_window_alone_finds_sdk_pushes(runtime, fake, tmp_path) -> None:
     _tables(fake)
-    runtime.repository.config = ConfigStore(tmp_path / "empty-home")
+    runtime.repository.config = ConfigStore(TENANT, home=tmp_path / "empty-home")
     sdk = sdk_push(fake, "result_sdk1", "D1", 30)
 
     pending = await runtime.planner.results_list_pending(ENTRY_ID, created_after=WINDOW)
@@ -506,31 +442,16 @@ async def test_diff_window_needs_pending(runtime, fake) -> None:
         )
 
 
-def test_cli_results_diff_window_needs_include_pending(invoke, fake) -> None:
+async def test_mcp_results_diff_window_needs_include_pending(invoke, fake) -> None:
     _tables(fake)
-    code, refused = invoke(
-        "results",
-        "diff",
-        "--left",
-        ENTRY_ID,
-        "--right",
-        RERUN,
-        "--pending-created-after",
-        WINDOW,
-    )
-    assert code == 2 and refused["error"]["code"] == "validation_error"
+    refused = await invoke("results_diff", left=ENTRY_ID, right=RERUN, pending_created_after=WINDOW)
+    assert refused["error"]["code"] == "validation_error"
 
     sdk_push(fake, "result_sdk1", "C1", 20)
-    code, reply = invoke(
-        "results",
-        "list",
-        "--entry",
-        ENTRY_ID,
-        "--include-pending",
-        "--pending-created-after",
-        WINDOW,
+    reply = await invoke(
+        "results_list", entry=ENTRY_ID, include_pending=True, pending_created_after=WINDOW
     )
-    assert code == 0, reply
+    assert reply["ok"] is True, reply
     assert [item["source"] for item in reply["data"]["pending"]["items"]] == ["schema_window"]
 
 

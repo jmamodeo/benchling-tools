@@ -127,8 +127,8 @@ class FileStager:
             raise ValidationError(
                 f"Local file {name} was not found", details={"file": name}
             ) from exc
-        state_root = self.config.root.resolve()
-        if resolved == state_root or state_root in resolved.parents:
+        # Exclude other tenants' state and pre-migration files as well as this tenant's.
+        if resolved.is_relative_to(self.config.home.resolve()):
             raise ValidationError(
                 "Files inside the toolkit state directory cannot be uploaded",
                 details={"file": name},

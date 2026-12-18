@@ -1,6 +1,6 @@
 """Build the demo cast, transcript page, and GIF from the offline fixture session.
 
-Runs ``scripts/demo.py``, which drives the real CLI and MCP server against
+Runs ``scripts/demo.py``, which drives the real MCP server against
 ``tests/fake_benchling.py`` with ``httpx.MockTransport``. No credentials and no
 network. The asciinema v2 cast is that transcript with scripted timing. The GIF
 is a drawing of the same transcript. Neither file is a recording of a live
@@ -37,6 +37,8 @@ ROWS = 24
 CAST_TIMESTAMP = 1763580000
 
 FONT = Path("/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf")
+if sys.platform == "darwin":
+    FONT = Path("/System/Library/Fonts/Menlo.ttc")
 BG = (28, 31, 38)
 BAR = (18, 20, 26)
 FG = (230, 230, 230)
@@ -47,7 +49,7 @@ EXIT_BAD = (247, 118, 142)
 NOTE = (224, 175, 104)
 MUTED = (140, 146, 160)
 
-_FORBIDDEN = ("client_secret", "access_token", "demo-client-secret", "Authorization")
+_FORBIDDEN = ("client_secret", "access_token", "fixture-secret", "fixture-token", "Authorization")
 _URL = re.compile(r"https://[^\s`\"']+")
 _ALLOWED_URL = re.compile(r"https://your-tenant(?:-dev)?\.benchling\.com(?:/[^\s`\"']*)?")
 
@@ -73,10 +75,12 @@ def assert_fixture_text(text: str) -> None:
         "remote writes in total: 1",
         "Entry version changed after the plan was created",
         "Plan has already been applied or attempted",
-        "MCP writes are disabled for demo",
+        "> entry_inspect",
+        "> changes_plan",
+        "> changes_apply",
         "etr_abc123",
-        "[exit 0]",
-        "[exit 5]",
+        '"status": "succeeded"',
+        '"code": "conflict"',
     )
     missing = [item for item in required if item not in text]
     if missing:
@@ -125,9 +129,9 @@ def scripted_events(transcript: str) -> list[tuple[float, str, str]]:
             last = index == len(body) - 1
             if line.startswith("# "):
                 delay = 0.7
-            elif line.startswith("$ "):
+            elif line.startswith("> "):
                 delay = 0.45
-            elif line.startswith("[exit ") or line.startswith("remote writes"):
+            elif line.startswith("remote writes"):
                 delay = 0.9
             elif last:
                 delay = 1.1
@@ -262,11 +266,11 @@ class _Terminal:
 def _color_of(line: str) -> str:
     if line.startswith("# "):
         return "comment"
-    if line.startswith("$ ") or line.startswith("changes_apply("):
+    if line.startswith("> "):
         return "prompt"
-    if line.startswith("[exit 0]"):
+    if '"ok": true' in line:
         return "ok"
-    if line.startswith("[exit "):
+    if '"ok": false' in line:
         return "bad"
     if line.startswith("remote writes"):
         return "note"

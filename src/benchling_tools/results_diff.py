@@ -3,12 +3,12 @@
 Rows come from V3 ``GET /document-part-results-table/{id}/rows/items``, read
 through the same loader ``export`` uses. Benchling has no server-side filter on a
 text value, so a run value selects rows client-side with ``row_filter.row_matches``,
-the same match ``results tables --where`` and ``results rows --where`` use; archived
+the same match the ``where`` filters in ``results_tables`` and ``results_rows`` use; archived
 rows and the empty placeholder row are left out on both sides. Field tokens use
 the planner's field resolver, and pairs are compared with ``readback`` helpers.
 Container barcodes come from V2 ``GET /containers:bulk-get``. Benchling is only read.
 
-With ``pending`` (``--include-pending``), each side also gets the still-pending
+With ``pending`` (``include_pending``), each side also gets the still-pending
 results of this home's applied upload plans for its entry, as rows of the table
 they were uploaded to: Benchling lists a pending result in no table and on no
 entry until a person accepts it, so plans and journals are the only way to place
@@ -16,7 +16,7 @@ it. A V2 ``strtbl_…`` table is matched to its part with
 ``BenchlingService.document_part_for_listed_table``, and each field value goes to
 the column whose field-definition id has that system name.
 
-With ``pending_created_after`` (``--pending-created-after``), pending results of
+With ``pending_created_after``, pending results of
 each results table's result schema created at or after that time are added too
 (``source`` ``schema_window``). Benchling ties them to no entry or table, so one
 goes to the only table on that side with its schema; when several tables share
@@ -137,11 +137,11 @@ async def diff_results(
     selected_format = None
     if output is not None:
         if file_format is None:
-            raise ValidationError("format is required with output")
+            raise ValidationError("file_format is required with output")
         selected_format = export._format(file_format)
         destination = export._destination(output, overwrite=export._overwrite(overwrite))
     elif file_format is not None:
-        raise ValidationError("format applies only with output")
+        raise ValidationError("file_format applies only with output")
 
     left_entry = await service.resolve_entry(left_ref)
     right_entry = await service.resolve_entry(right_ref)

@@ -5,11 +5,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID, evaluated_results_rows
-from typer.testing import CliRunner
 
-from benchling_tools import cli, services
+from benchling_tools import services
 from benchling_tools.errors import UpstreamError
 from benchling_tools.export import export_dataset
 
@@ -24,17 +22,6 @@ def _results_part() -> dict:
         "name": "Evaluated links",
         "resultSchema": {"__typename": "ResultSchemaRef", "id": "assaysch_links"},
     }
-
-
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
 
 
 def test_the_working_with_tables_example_row_normalizes_offline() -> None:
@@ -143,17 +130,17 @@ async def test_a_cell_count_mismatch_names_the_part_and_row(runtime, fake) -> No
     assert caught.value.details == {"part_id": PART, "row_index": 1, "cells": 2, "columns": 3}
 
 
-def test_entry_get_full_and_inspect_read_an_evaluated_results_table(invoke, fake) -> None:
+async def test_entry_get_full_and_inspect_read_an_evaluated_results_table(invoke, fake) -> None:
     fake.add_evaluated_results_table()
     fake.parts.append(_results_part())
-    code, full = invoke("entry", "get", ENTRY_ID, "--full")
-    assert code == 0, full
+    full = await invoke("entry_get", reference=ENTRY_ID, full=True)
+    assert full["ok"] is True, full
     rows = full["data"]["tables"][PART]["content"]["rows"]
     assert rows[0]["cells"][0]["evaluationValue"]["type"] == "ObjectLinkCellEvaluationValue"
-    code, inspected = invoke("entry", "inspect", ENTRY_ID)
-    assert code == 0, inspected
-    code, page = invoke("results", "rows", PART)
-    assert code == 0, page
+    inspected = await invoke("entry_inspect", reference=ENTRY_ID)
+    assert inspected["ok"] is True, inspected
+    page = await invoke("results_rows", part_id=PART)
+    assert page["ok"] is True, page
     assert len(page["data"]["items"]) == 2
     assert fake.writes() == []
 

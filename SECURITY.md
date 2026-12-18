@@ -13,11 +13,11 @@ Please report vulnerabilities privately using GitHub's
 ## Handling credentials
 
 - Never commit tokens, client IDs, client secrets, or real tenant data to this repository, issues, or pull requests.
-- Run `benchling-tools auth login` in your own terminal, or non-interactively with `--tenant-url`, `--client-id`, and `--secret-stdin`. The client secret is not accepted as an argument and must not be passed through an agent, a chat, or an MCP client config. The tenant URL and client ID may be arguments; the secret may not.
-- The tenant URL and client ID are written to `environments.json` (mode 0600) under the state directory. The client secret is stored in the OS keychain (service `benchling-tools`, username = environment name). Access tokens stay in process memory.
-- There is no plaintext fallback. If the OS keychain is unavailable, login fails and nothing is saved. On Linux the keychain is the Secret Service on the session bus. Later shells and `benchling-tools mcp serve` must inherit the same `DBUS_SESSION_BUS_ADDRESS`. The MCP SDK passes only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER` unless the client config sets `env`. Do not capture `gnome-keyring-daemon --unlock` with `$(...)`; that hangs because the daemon does not exit.
-- Error envelopes and execution journals are scrubbed of client secrets and access tokens.
-- If a secret is exposed, rotate it in Benchling and run `benchling-tools auth login` again for that environment.
+- Configure [one MCP server per tenant](docs/setup.md). Supply `BENCHLING_TENANT_URL`, `BENCHLING_CLIENT_ID` and `BENCHLING_CLIENT_SECRET` through the client's server `env`, never in arguments, prompts, transcripts or issue reports.
+- Literal secrets in configuration files are plaintext. Prefer private secret injection. Restrict access to the client configuration, process environment, backups and logs. Verify the configured tenant before sending credentials.
+- The server keeps access tokens in memory and redacts credentials in errors and journals. This does not sanitize notebook data, files or client-side logs. Protect the tenant-specific state under `BENCHLING_TOOLS_HOME`, exported bundles, downloads and reports.
+- Use a Read app for read-only clients. Limit project access and require the client to get approval before `changes_apply` and local file operations. A plan is not proof of consent.
+- If a secret is exposed, rotate it in the Benchling Developer Console, replace it at the client and restart the server. Removing a server entry does not revoke the app's access.
 
 ## Supported versions
 

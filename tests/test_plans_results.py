@@ -995,11 +995,8 @@ async def test_link_value_with_a_comma_is_not_split_into_a_bulk_get(
     assert not any("con_source1" in str(call.params) for call in _container_bulk_calls(fake))
 
 
-def test_pending_wording_gives_no_ui_steps_anywhere() -> None:
-    from typer.testing import CliRunner
-
+async def test_pending_wording_gives_no_ui_steps_anywhere(client) -> None:
     from benchling_tools.capacity import __doc__ as capacity_doc
-    from benchling_tools.cli import app
     from benchling_tools.plans import readback, result_update, results
 
     texts = [
@@ -1012,9 +1009,9 @@ def test_pending_wording_gives_no_ui_steps_anywhere() -> None:
         capacity_doc or "",
         open(result_update.__file__, encoding="utf-8").read(),
     ]
-    runner = CliRunner()
-    for command in (["results", "pending", "--help"], ["results", "verify", "--help"]):
-        texts.append(runner.invoke(app, command).output)
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    for name in ("results_pending", "results_verify"):
+        texts.append(tools[name].description)
     for text in texts:
         assert "plug" not in text.lower()
         assert "click the" not in text.lower()

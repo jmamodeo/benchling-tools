@@ -3,7 +3,7 @@
 Reads V3 `GET /audit-log/items` and `GET /audit-log/{audit_log_id}`. The
 `objectId.anyOf` filter names the objects whose history is returned. The V2
 and V3 audit-log export endpoints start an asynchronous export task on the
-tenant, so this module does not call them: `audit export` pages through the
+tenant, so this module does not call them: `audit_export` pages through the
 audit-log items itself and writes the file on this machine. Benchling is only
 read.
 """
@@ -224,7 +224,7 @@ def _filters(
                 bad = [v for v in values if not v.startswith("ent_")]
                 if bad:
                     raise ValidationError(
-                        "user must be a user API id (ent_…); users get HANDLE returns it",
+                        "user must be a user API id (ent_…); look it up with users_get",
                         details={"user": bad},
                     )
             params[key] = ",".join(values)
@@ -315,7 +315,7 @@ async def list_audit_log(
 async def get_audit_log(service: BenchlingService, audit_log_id: object) -> dict[str, Any]:
     """Return one audit-log record by its audit-log ID."""
     if not isinstance(audit_log_id, str) or not _AUDIT_ID.fullmatch(audit_log_id.strip()):
-        raise ValidationError("audit_log_id must be an audit-log ID from audit list")
+        raise ValidationError("audit_log_id must be an audit-log ID from audit_list")
     path = f"/audit-log/{quote(audit_log_id.strip(), safe='')}"
     try:
         payload = await service.api.request("GET", path)
@@ -521,7 +521,7 @@ async def export_history(
     order = _sort(sort)
     if isinstance(object_ref, list | tuple):
         if len(object_ref) != 1:
-            raise ValidationError("audit export takes exactly one object")
+            raise ValidationError("audit_export takes exactly one object")
         object_ref = object_ref[0]
     resolved = await resolve_objects(service, object_ref, required=True)
     params, echoed = _filters(

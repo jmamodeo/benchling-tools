@@ -5,30 +5,19 @@ entry ("First add a results table with the proper result schema to a Notebook
 entry", docs.benchling.com, Uploading Results to Benchling through the API). A
 results plan whose records name a schema with no table on the entry fails at plan
 time with results_table_missing, and its next_step names the document plan that
-creates the table. The docs and help state the order up front.
+creates the table. The docs and tool descriptions state the order up front.
 """
 
 from __future__ import annotations
 
 import json
-import shlex
 from pathlib import Path
 
-import click
 import pytest
-import typer.main
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import cli
-from benchling_tools.errors import (
-    ExitCode,
-    NotFoundError,
-    ResultsTableMissingError,
-    ValidationError,
-)
-from benchling_tools.mcp_server import INSTRUCTIONS, build_mcp_server
+from benchling_tools.errors import NotFoundError, ResultsTableMissingError, ValidationError
+from benchling_tools.mcp_server import INSTRUCTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLE = "strtbl_example"
@@ -75,7 +64,6 @@ async def test_table_not_on_entry_and_no_table_for_the_schema(runtime, fake) -> 
         await plan(runtime, "strtbl_elsewhere", [record("assaysch_used")])
     error = caught.value
     assert error.code == "results_table_missing"
-    assert error.exit_code == ExitCode.ACCESS_OR_NOT_FOUND
     assert isinstance(error, NotFoundError)
     assert error.message == (
         f'Entry {ENTRY_ID} has no results table for result schema "Schema assaysch_used" '
@@ -100,24 +88,16 @@ async def test_table_not_on_entry_and_no_table_for_the_schema(runtime, fake) -> 
             }
         ],
     }
-    argv = shlex.split(details["command"])
-    assert argv[:7] == [
-        "benchling-tools",
-        "changes",
-        "plan",
-        "--family",
-        "document",
-        "--entry",
-        ENTRY_ID,
-    ]
-    assert argv[7] == "--spec-json"
-    assert json.loads(argv[8]) == details["document_spec"]
-    assert argv[9:] == ["--env", "sandbox"]
+    assert details["tool"] == "changes_plan"
+    assert details["arguments"] == {
+        "entry": ENTRY_ID,
+        "family": "document",
+        "spec": details["document_spec"],
+    }
     next_step = details["next_step"]
-    assert next_step.startswith("Create the results table first with a document plan: ")
-    assert details["command"] in next_step
+    assert "changes_plan" in next_step
     assert "separate write that needs its own approval" in next_step
-    assert f"results tables {ENTRY_ID}" in next_step
+    assert "results_tables" in next_step
     assert fake.writes() == []
     assert saved_plans(runtime) == []
 
@@ -141,7 +121,7 @@ async def test_unreadable_schema_name_falls_back_to_the_id(runtime, fake) -> Non
     assert details["document_spec"]["parts"][0]["name"] == "Results"
 
 
-async def test_display_id_is_used_in_the_command_when_the_entry_has_one(runtime, fake) -> None:
+async def test_suggested_plan_uses_display_id_when_the_entry_has_one(runtime, fake) -> None:
     add_schema(fake)
     original = fake._get_entry_v2
 
@@ -158,7 +138,7 @@ async def test_display_id_is_used_in_the_command_when_the_entry_has_one(runtime,
         fake._get_entry_v2 = original
     details = caught.value.details
     assert details["entry_display_id"] == "EXP-1"
-    assert shlex.split(details["command"])[6] == "EXP-1"
+    assert details["arguments"]["entry"] == "EXP-1"
 
 
 async def test_a_missing_table_in_one_batch_refuses_the_whole_plan(runtime, fake) -> None:
@@ -229,47 +209,24 @@ async def test_the_suggested_document_plan_is_accepted_without_writes(runtime, f
     )
     assert planned.family == "document"
     assert fake.writes() == []
-    argv = shlex.split(caught.value.details["command"])[1:] + ["--help"]
-    result = CliRunner().invoke(cli.app, argv)
-    assert result.exit_code == 0, result.output
 
 
-def test_cli_envelope_reports_results_table_missing(benchling_env, fake, monkeypatch) -> None:
+async def test_mcp_missing_table_returns_a_callable_document_preview(invoke, fake, runtime) -> None:
     add_schema(fake)
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
     spec = {"table_id": "strtbl_elsewhere", "assay_results": [record("assaysch_used")]}
-    result = CliRunner().invoke(
-        cli.app,
-        [
-            "changes",
-            "plan",
-            "--family",
-            "results",
-            "--entry",
-            ENTRY_ID,
-            "--spec-json",
-            json.dumps(spec),
-            "--env",
-            "sandbox",
-        ],
-    )
-    assert result.exit_code == ExitCode.ACCESS_OR_NOT_FOUND
-    payload = json.loads(result.stdout)
+    payload = await invoke("changes_plan", family="results", entry=ENTRY_ID, spec=spec)
     assert payload["ok"] is False
     assert payload["error"]["code"] == "results_table_missing"
-    assert payload["error"]["details"]["schema"]["id"] == "assaysch_used"
-    assert "document plan" in payload["error"]["details"]["next_step"]
+    details = payload["error"]["details"]
+    assert details["schema"]["id"] == "assaysch_used"
+    assert saved_plans(runtime) == []
+    preview = await invoke(details["tool"], **details["arguments"])
+    assert preview["ok"] is True, preview
+    assert preview["data"]["family"] == "document"
     assert fake.writes() == []
 
 
 # ---- the order is stated up front ---------------------------------------
-
-
-def _command(*names: str) -> click.Command:
-    group: click.Command = typer.main.get_command(cli.app)
-    for name in names:
-        group = group.commands[name]  # type: ignore[attr-defined]
-    return group
 
 
 def _flat(text: str | None) -> str:
@@ -285,7 +242,7 @@ def test_docs_state_the_table_first_order(name: str) -> None:
     assert UPLOADING_RESULTS in text
     assert NEW_ENTRY_WITH_RESULTS in text
     assert "separate write" in text
-    check = text.index("Check with `results tables ENTRY`")
+    check = text.index("results_tables", text.index(ORDER))
     create = text.index("document plan", check)
     then = (
         text.index("then plan the results", create)
@@ -308,21 +265,16 @@ def test_changelog_records_the_plan_time_error() -> None:
     assert UPLOADING_RESULTS in section
 
 
-def test_cli_help_states_the_order() -> None:
-    plan_help = _flat(_command("changes", "plan").help)
-    assert ORDER in plan_help
-    assert "results_table_missing" in plan_help
-    assert plan_help.index(ORDER) < plan_help.index("Inline result uploads")
-    tables_help = _flat(_command("results", "tables").help)
-    assert ORDER in tables_help
-    assert "document plan" in tables_help
-
-
-async def test_mcp_descriptions_state_the_order(pool) -> None:
-    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
+async def test_mcp_descriptions_state_the_order(client) -> None:
+    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
     plan_tool = tools["changes_plan"]
-    assert ORDER in _flat(plan_tool.description)
+    plan_help = _flat(plan_tool.description)
+    assert plan_help.index(ORDER) < plan_help.index("Inline result uploads")
+    assert "results_table_missing" in plan_help
     spec = _flat(json.dumps(plan_tool.inputSchema["properties"]["spec"]))
     assert "already exists in the entry" in spec
     assert ORDER in _flat(tools["results_tables"].description)
-    assert ORDER in _flat(INSTRUCTIONS)
+    assert "document plan" in _flat(tools["results_tables"].description)
+    instructions = _flat(INSTRUCTIONS)
+    assert "results_tables before planning results" in instructions
+    assert "separate document change requiring its own approval" in instructions

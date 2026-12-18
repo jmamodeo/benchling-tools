@@ -6,19 +6,20 @@ from benchling_tools.errors import AccessError, NotFoundError, UpstreamError, Va
 from benchling_tools.listing import get_user, list_users
 
 
-async def test_user_filters_and_single_page(runtime, fake):
+async def test_user_filters_and_single_page(invoke, fake):
     fake.users[0]["memberOf"].append("org_other")
-    page = await list_users(
-        runtime.api,
-        handles=["fixture_handle_1", "fixture_handle_2"],
-        emails=["fixture1@example.test", "fixture2@example.test"],
+    response = await invoke(
+        "users_list",
+        handle=["fixture_handle_1", "fixture_handle_2"],
+        email=["fixture1@example.test", "fixture2@example.test"],
         name="Fixture User 1",
         name_includes="Fixture",
-        ids=["ent_fixture1", "ent_fixture2"],
+        id=["ent_fixture1", "ent_fixture2"],
         member_of=["org_fixture", "org_other"],
         limit=1,
         cursor="0",
     )
+    page = response["data"]
     assert fake.calls[-1].params == {
         "handles": "fixture_handle_1,fixture_handle_2",
         "email.anyOf": "fixture1@example.test,fixture2@example.test",
@@ -40,19 +41,18 @@ async def test_user_filters_and_single_page(runtime, fake):
     ]
     assert page["routing"]["client_side"] == []
     assert page["next_token"] is None
-    page = await list_users(runtime.api, limit=1)
+    page = (await invoke("users_list", limit=1))["data"]
     assert page["next_token"] == "1"
-    assert (await list_users(runtime.api, limit=1, cursor=page["next_token"]))["items"][0][
-        "id"
-    ] == "ent_fixture2"
+    next_page = await invoke("users_list", limit=1, cursor=page["next_token"])
+    assert next_page["data"]["items"][0]["id"] == "ent_fixture2"
     assert fake.writes() == []
 
 
-async def test_get_user_by_id_and_handle(runtime, fake):
+async def test_get_user_by_id_and_handle(invoke, fake):
     fake.users[0]["passwordLastChangedAt"] = "private"
     fake.users[0]["apiKeyLastChangedAt"] = "private"
-    by_id = await get_user(runtime.api, "ent_fixture1")
-    by_handle = await get_user(runtime.api, "fixture_handle_1")
+    by_id = (await invoke("users_get", user_id_or_handle="ent_fixture1"))["data"]
+    by_handle = (await invoke("users_get", user_id_or_handle="fixture_handle_1"))["data"]
     assert by_id == by_handle
     assert set(by_id) == {"id", "handle", "name", "email", "is_suspended"}
     assert [c.path for c in fake.calls] == ["/api/v2/users/ent_fixture1", "/api/v2/users"]

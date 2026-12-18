@@ -6,7 +6,7 @@ Entry filters are sent to the API version that actually applies them. V3
 A name that contains a comma also uses V2. ``name.anyOf`` and
 ``names.anyOf`` are comma-separated lists, and the contract documents no
 escape for a comma inside one name. V2 ``name`` is a single entry name.
-A sort also uses V2, which documents every ``entry list --sort`` order.
+A sort also uses V2, which documents every ``entry_list sort`` order.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ V2_ENTRY_FILTERS = ("folder", "project", "schema", "name", "modified_at", "creat
 
 
 class EntrySort(str, Enum):
-    """An ``entry list --sort`` choice."""
+    """An ``entry_list sort`` choice."""
 
     CREATED_DESC = "created-desc"
     CREATED_ASC = "created-asc"

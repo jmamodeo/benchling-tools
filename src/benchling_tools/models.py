@@ -1,4 +1,4 @@
-"""Pydantic models shared by the CLI, MCP server and planner: the JSON envelope,
+"""Pydantic models shared by the MCP server and planner: the JSON envelope,
 environment config, entry snapshots and change-plan/journal records."""
 
 from __future__ import annotations
@@ -9,9 +9,8 @@ from typing import Any, Generic, Literal, TypeVar, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_serializer, field_validator
-from pydantic import ValidationError as ModelValidationError
 
-from .errors import BenchlingAgentError, ValidationError
+from .errors import BenchlingAgentError
 from .redact import redact, redact_text
 
 T = TypeVar("T")
@@ -27,7 +26,7 @@ class ErrorDetail(BaseModel):
 
 
 class Envelope(BaseModel, Generic[T]):
-    """Stable JSON contract returned by both interfaces."""
+    """Stable JSON contract returned by MCP tools."""
 
     schema_version: Literal["1.0"] = "1.0"
     ok: bool
@@ -99,51 +98,14 @@ def prepare_tenant_url(value: object) -> object:
     return urlunsplit(("https", parts.netloc, path, parts.query, parts.fragment))
 
 
-def explain_environment_error(exc: ModelValidationError, *, env: str) -> ValidationError:
-    """Turn a model failure into a field-specific error that does not echo the input."""
-    url_errors = [err for err in exc.errors() if "tenant_url" in err.get("loc", ())]
-    id_errors = [err for err in exc.errors() if "client_id" in err.get("loc", ())]
-    if url_errors:
-        return ValidationError(
-            _tenant_url_message(str(url_errors[0].get("msg", ""))),
-            details={"env": env, "field": "tenant_url"},
-        )
-    if id_errors:
-        return ValidationError("Invalid client ID", details={"env": env, "field": "client_id"})
-    return ValidationError(
-        "Invalid tenant URL. Expected https://host, a bare host, or a host ending in /api/v2 or /api/v3.",
-        details={"env": env, "field": "tenant_url"},
-    )
-
-
-def _tenant_url_message(msg: str) -> str:
-    folded = msg.casefold()
-    if "not http://" in folded:
-        return "Tenant URL must use https://, not http://."
-    if "must use https" in folded:
-        return "Tenant URL must use https://."
-    if "credential" in folded:
-        return "Invalid tenant URL: user and password are not allowed."
-    if "only scheme and host" in folded or "path" in folded:
-        return (
-            "Invalid tenant URL: expected a host only. A trailing /api/v2 or /api/v3 "
-            "is removed; other paths are not allowed."
-        )
-    if "required" in folded:
-        return "Tenant URL is required."
-    return "Invalid tenant URL. Expected https://host, a bare host, or a host ending in /api/v2 or /api/v3."
-
-
 class Environment(BaseModel):
-    """A named tenant configuration; holds no secrets, only the tenant URL and auth method."""
+    """Non-secret configuration for this server's tenant."""
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     tenant_url: HttpUrl
-    auth_method: AuthMethod
-    client_id: str | None = None
-    protected: bool = False
+    auth_method: AuthMethod = AuthMethod.CLIENT_CREDENTIALS
+    client_id: str = Field(min_length=1)
 
     @field_validator("tenant_url", mode="before")
     @classmethod
@@ -163,11 +125,11 @@ class Environment(BaseModel):
             raise ValueError("tenant_url must contain only scheme and host")
         return value
 
-    @field_validator("client_id")
+    @field_validator("client_id", mode="before")
     @classmethod
     def strip_client_id(cls, value: str | None) -> str | None:
-        """Trim whitespace; blank values become None."""
-        return value.strip() if value else None
+        """Trim surrounding whitespace before validation."""
+        return value.strip() if isinstance(value, str) else value
 
     @field_serializer("tenant_url")
     def serialize_tenant_url(self, value: HttpUrl) -> str:
@@ -261,7 +223,6 @@ class ChangePlan(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     id: str
     created_at: datetime
-    env: str
     tenant_url: str
     entry_id: str | None = None
     family: PlanFamily

@@ -1,17 +1,16 @@
-"""results diff: compare results-table rows of two entries, or two runs, read-only."""
+"""results_diff: compare two entries or runs and optionally save the full diff locally."""
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import tempfile
 
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import cli, results_diff
+from benchling_tools import results_diff
 from benchling_tools.errors import ValidationError
 
 RERUN = "etr_rerun1"
@@ -541,43 +540,81 @@ async def test_an_unreadable_schema_still_resolves_display_names(runtime, fake) 
     assert diff["tables"][0]["counts"]["changed"] == 1
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
-
-
-def test_cli_results_diff(invoke, fake, tmp_path) -> None:
+async def test_mcp_results_diff_overwrite_is_opt_in(invoke, fake, tmp_path) -> None:
     _first_and_rerun(fake)
     path = tmp_path / "diff.json"
-    code, reply = invoke(
-        "results",
-        "diff",
-        "--left",
-        ENTRY_ID,
-        "--right",
-        RERUN,
-        "--key",
-        "Well",
-        "--table",
-        "qPCR Testing 1",
-        "--resolve-barcodes",
-        "--output",
-        str(path),
-        "--format",
-        "json",
-    )
-    assert code == 0, reply
+    args = {
+        "left": ENTRY_ID,
+        "right": RERUN,
+        "key": "Well",
+        "table": ["qPCR Testing 1"],
+        "resolve_barcodes": True,
+        "output": str(path),
+        "file_format": "json",
+    }
+    reply = await invoke("results_diff", **args)
+    assert reply["ok"] is True, reply
     assert reply["data"]["tables"][0]["changed"][0]["right_barcode"] == "BC-002"
     assert reply["data"]["output"]["row_count"] == 3
-    code, refused = invoke(
-        "results", "diff", "--left", ENTRY_ID, "--right", RERUN, "-o", str(path), "--format", "csv"
-    )
-    assert code != 0 and refused["ok"] is False
+    original = path.read_bytes()
+    refused = await invoke("results_diff", **args)
     assert refused["error"]["code"] == "validation_error"
+    assert path.read_bytes() == original
+    path.write_bytes(b"replace me")
+    replaced = await invoke("results_diff", **args, overwrite=True)
+    assert replaced["ok"] is True
+    assert path.read_bytes() == original
+    assert fake.writes() == []
+
+
+async def test_mcp_results_diff_rejects_an_oversized_sample_before_export(
+    invoke, fake, tmp_path
+) -> None:
+    path = tmp_path / "diff.csv"
+    reply = await invoke(
+        "results_diff", left=ENTRY_ID, right=RERUN, sample=201, output=str(path), file_format="csv"
+    )
+    assert reply["error"]["code"] == "validation_error"
+    assert "sample" in reply["error"]["message"]
+    assert not path.exists()
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("file_format", "options", "limit"), [("json", {}, 20), ("csv", {"sample": 200}, 200)]
+)
+async def test_mcp_results_diff_writes_all_rows_beyond_the_sample_limit(
+    invoke, fake, tmp_path, file_format, options, limit
+) -> None:
+    _schema(fake)
+    fake.add_entry(RERUN, "EXP-2", "Synthetic rerun")
+    for part, entry, value in [("docpart_first", ENTRY_ID, 1), ("docpart_rerun", RERUN, 2)]:
+        rows = [[text(f"W{index}"), number(value)] for index in range(205)]
+        fake.add_rows_table(part, "Plate", [WELL, CT], rows, entry_id=entry)
+    path = tmp_path / f"diff.{file_format}"
+    reply = await invoke(
+        "results_diff",
+        left=ENTRY_ID,
+        right=RERUN,
+        key="Well",
+        output=str(path),
+        file_format=file_format,
+        **options,
+    )
+    assert reply["ok"] is True, reply
+    data = reply["data"]
+    [table] = data["tables"]
+    assert table["counts"]["changed"] == 205
+    assert len(table["changed"]) == limit
+    assert data["output"] == {
+        "path": str(path),
+        "format": file_format,
+        "row_count": 205,
+        "checksum": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "checksum_algorithm": "sha256",
+    }
+    with path.open(encoding="utf-8", newline="") as stream:
+        saved = json.load(stream)["rows"] if file_format == "json" else list(csv.DictReader(stream))
+    assert len(saved) == 205
+    assert {row["key"] for row in saved} == {f"W{index}" for index in range(205)}
     assert fake.writes() == []

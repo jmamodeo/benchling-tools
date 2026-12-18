@@ -161,9 +161,9 @@ async def test_find_containers_single_barcode_other_400_is_raised(runtime, fake)
 
 
 async def test_find_containers_barcode_input_is_checked(runtime) -> None:
-    with pytest.raises(ValidationError, match="repeat --barcode"):
+    with pytest.raises(ValidationError, match="separate item in barcodes"):
         await runtime.service.find_containers(barcode="BAR-SOURCE,BAR-DEST")
-    with pytest.raises(ValidationError, match="repeat --barcode"):
+    with pytest.raises(ValidationError, match="separate item in barcodes"):
         await runtime.service.find_containers(barcode=["BAR-SOURCE", "BAR-A,BAR-B"])
     with pytest.raises(ValidationError, match="non-empty"):
         await runtime.service.find_containers(barcode=[])
@@ -221,7 +221,7 @@ async def test_find_containers_registry_defaults_to_the_only_registry(runtime, f
 
 async def test_find_containers_several_registries_lists_them(runtime, fake) -> None:
     fake.registries.append({"id": "src_registry2", "name": "Second registry"})
-    with pytest.raises(ValidationError, match="--registry") as raised:
+    with pytest.raises(ValidationError, match="pass registry") as raised:
         await runtime.service.find_containers(registry_ids=["REG-0001"])
     assert raised.value.details["registries"] == [
         {"id": "src_registry1", "name": "Synthetic registry"},
@@ -317,13 +317,13 @@ async def test_find_containers_lists_a_container_once_across_chunks(runtime, fak
         ({"barcode": "BAR-SOURCE", "contents": ["ent_sample1"]}, "exactly one"),
         ({"name": "Source vial", "registry_ids": ["REG-0001"]}, "exactly one"),
         ({"contents": ["ent_sample1"], "registry_ids": ["REG-0001"]}, "exactly one"),
-        ({"barcode": "BAR-SOURCE", "in_storage": "box_rack1"}, "--in combines"),
-        ({"contents": ["ent_sample1"], "registry": "src_registry1"}, "--registry applies"),
-        ({"in_storage": "box_rack1", "cursor": "50"}, "--cursor pages"),
-        ({"in_storage": "con_source1"}, "--in must be"),
+        ({"barcode": "BAR-SOURCE", "in_storage": "box_rack1"}, "in_storage combines"),
+        ({"contents": ["ent_sample1"], "registry": "src_registry1"}, "registry applies"),
+        ({"in_storage": "box_rack1", "cursor": "50"}, "cursor pages"),
+        ({"in_storage": "con_source1"}, "in_storage must be"),
         ({"in_storage": " "}, "non-empty"),
-        ({"contents": ["ent_a,ent_b"]}, "repeat --contents"),
-        ({"registry_ids": ["REG-1,REG-2"]}, "repeat --registry-id"),
+        ({"contents": ["ent_a,ent_b"]}, "separate item in contents"),
+        ({"registry_ids": ["REG-1,REG-2"]}, "separate item in registry_ids"),
         ({"contents": []}, "non-empty"),
         ({"contents": ["ent_sample1"], "limit": 1001}, "1 and 1000"),
         ({"contents": ["ent_sample1"], "limit": True}, "1 and 1000"),

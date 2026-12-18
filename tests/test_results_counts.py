@@ -1,27 +1,12 @@
-"""Row counts and client-side --where filters on results tables and results rows."""
+"""Row counts and client-side where filters on results_tables and results_rows."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import capacity, cli, row_filter, stale
+from benchling_tools import capacity, row_filter, stale
 from benchling_tools.errors import UpstreamError, ValidationError
-
-
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
 
 
 def _parts_calls(fake) -> list:
@@ -32,11 +17,11 @@ def _by_name(data: dict) -> dict[str, dict]:
     return {item["name"]: item for item in data["items"]}
 
 
-def test_results_tables_add_counts_from_one_parts_listing(invoke, fake) -> None:
+async def test_results_tables_add_counts_from_one_parts_listing(invoke, fake) -> None:
     fake.add_panel_tables()
     fake.parts_page_size = 100
-    code, payload = invoke("results", "tables", ENTRY_ID)
-    assert code == 0, payload
+    payload = await invoke("results_tables", reference=ENTRY_ID)
+    assert payload["ok"] is True, payload
     tables = _by_name(payload["data"])
     first = tables["Panel Testing 1"]
     assert first["table_id"] == "strtbl_panel1"
@@ -62,10 +47,10 @@ def test_results_tables_add_counts_from_one_parts_listing(invoke, fake) -> None:
     assert fake.writes() == []
 
 
-def test_no_counts_keeps_the_single_v2_read(invoke, fake) -> None:
+async def test_no_counts_keeps_the_single_v2_read(invoke, fake) -> None:
     fake.add_panel_tables()
-    code, payload = invoke("results", "tables", ENTRY_ID, "--no-counts")
-    assert code == 0, payload
+    payload = await invoke("results_tables", reference=ENTRY_ID, counts=False)
+    assert payload["ok"] is True, payload
     assert all("row_count" not in item for item in payload["data"]["items"])
     assert _parts_calls(fake) == []
     assert not any("document-part-results-table" in call.path for call in fake.calls)
@@ -73,18 +58,19 @@ def test_no_counts_keeps_the_single_v2_read(invoke, fake) -> None:
         f"/api/v2/entries/{ENTRY_ID}"
     ]
 
-    code, payload = invoke("results", "tables", ENTRY_ID, "--no-counts", "--where", "x=1")
-    assert code == 2
+    payload = await invoke("results_tables", reference=ENTRY_ID, counts=False, where=["x=1"])
+    assert payload["ok"] is False
     assert payload["error"]["code"] == "validation_error"
+    assert "where needs counts=true" in payload["error"]["message"]
 
 
 @pytest.mark.parametrize("field", ["Processing run", "processing_run_id", "assayfield_run"])
-def test_name_prefix_and_where_count_matching_rows(invoke, fake, field) -> None:
+async def test_name_prefix_and_where_count_matching_rows(invoke, fake, field) -> None:
     fake.add_panel_tables()
-    code, payload = invoke(
-        "results", "tables", ENTRY_ID, "--name-prefix", "Panel Testing", "--where", f"{field}=run_a"
+    payload = await invoke(
+        "results_tables", reference=ENTRY_ID, name_prefix="Panel Testing", where=[f"{field}=run_a"]
     )
-    assert code == 0, payload
+    assert payload["ok"] is True, payload
     data = payload["data"]
     tables = _by_name(data)
     assert list(tables) == [
@@ -100,37 +86,34 @@ def test_name_prefix_and_where_count_matching_rows(invoke, fake, field) -> None:
     assert field in tables["Panel Testing notes"]["where_note"]
     assert data["rows_scanned"] == 6
     assert data["where"]["client_side"] is True
-    assert "results pending" in data["where"]["note"]
+    assert "results_pending" in data["where"]["note"]
     assert data["pagination"]["total"] == 5
     assert fake.writes() == []
 
 
-def test_where_conditions_all_must_match_and_link_cells_match_the_linked_id(invoke, fake) -> None:
+async def test_where_conditions_all_must_match_and_link_cells_match_the_linked_id(
+    invoke, fake
+) -> None:
     fake.add_panel_tables()
-    code, payload = invoke(
-        "results",
-        "tables",
-        ENTRY_ID,
-        "--name-prefix",
-        "Panel Testing ",
-        "--where",
-        "Processing run=run_a",
-        "--where",
-        "Sample=con_tube1",
+    payload = await invoke(
+        "results_tables",
+        reference=ENTRY_ID,
+        name_prefix="Panel Testing ",
+        where=["Processing run=run_a", "Sample=con_tube1"],
     )
-    assert code == 0, payload
+    assert payload["ok"] is True, payload
     tables = _by_name(payload["data"])
     assert tables["Panel Testing 1"]["matching_rows"] == 1
     assert tables["Panel Testing 2"]["matching_rows"] == 1
     assert tables["Panel Testing 3"]["matching_rows"] == 0
 
 
-def test_a_where_field_no_table_has_is_a_validation_error(invoke, fake) -> None:
+async def test_a_where_field_no_table_has_is_a_validation_error(invoke, fake) -> None:
     fake.add_panel_tables()
-    code, payload = invoke(
-        "results", "tables", ENTRY_ID, "--name-prefix", "Panel", "--where", "Operator=me"
+    payload = await invoke(
+        "results_tables", reference=ENTRY_ID, name_prefix="Panel", where=["Operator=me"]
     )
-    assert code == 2
+    assert payload["ok"] is False
     assert payload["error"]["code"] == "validation_error"
     details = payload["error"]["details"]
     assert details["unknown_fields"] == ["Operator"]
@@ -139,20 +122,16 @@ def test_a_where_field_no_table_has_is_a_validation_error(invoke, fake) -> None:
     assert "assayfield_run" in details["available_field_ids"]
 
 
-def test_results_rows_where_returns_only_matching_rows(invoke, fake) -> None:
+async def test_results_rows_where_returns_only_matching_rows(invoke, fake) -> None:
     fake.add_panel_tables()
-    code, payload = invoke(
-        "results",
-        "rows",
-        "strtbl_panel2",
-        "--entry",
-        ENTRY_ID,
-        "--limit",
-        "1",
-        "--where",
-        "processing_run_id=run_b",
+    payload = await invoke(
+        "results_rows",
+        part_id="strtbl_panel2",
+        entry=ENTRY_ID,
+        limit=1,
+        where=["processing_run_id=run_b"],
     )
-    assert code == 0, payload
+    assert payload["ok"] is True, payload
     data = payload["data"]
     assert data["items"] == []
     assert data["scanned"] == 1
@@ -161,18 +140,16 @@ def test_results_rows_where_returns_only_matching_rows(invoke, fake) -> None:
     assert data["where_scope"] == "page" and data["complete"] is False
     note = data["where_scope_note"]
     assert "this page only (0 of 1 rows read match)" in note
-    assert "`results tables ENTRY --where processing_run_id=run_b`" in note
+    assert 'results_tables with where=["processing_run_id=run_b"]' in note
+    assert "cursor" in note
 
-    code, payload = invoke(
-        "results",
-        "rows",
-        "docpart_panel2",
-        "--cursor",
-        "1",
-        "--where",
-        "sample=con_tube3",
+    payload = await invoke(
+        "results_rows",
+        part_id="docpart_panel2",
+        cursor="1",
+        where=["sample=con_tube3"],
     )
-    assert code == 0, payload
+    assert payload["ok"] is True, payload
     data = payload["data"]
     assert [row["id"] for row in data["items"]] == ["strow_p4"]
     assert (data["scanned"], data["matched"]) == (1, 1)
@@ -182,7 +159,7 @@ def test_results_rows_where_returns_only_matching_rows(invoke, fake) -> None:
     assert fake.writes() == []
 
 
-def test_results_rows_where_still_runs_the_stale_check(invoke, fake) -> None:
+async def test_results_rows_where_still_runs_the_stale_check(invoke, fake) -> None:
     fake.add_panel_tables()
     rows = fake.results_parts["docpart_panel1"]["rows"]
     rows[0]["result"] = {"__typename": "Result", "id": "result_1"}
@@ -194,18 +171,19 @@ def test_results_rows_where_still_runs_the_stale_check(invoke, fake) -> None:
             "value": {"__typename": "TextValue", "value": "run_z"},
         }
     ]
-    code, payload = invoke("results", "rows", "docpart_panel1", "--where", "Sample=con_tube1")
-    assert code == 0, payload
+    payload = await invoke("results_rows", part_id="docpart_panel1", where=["Sample=con_tube1"])
+    assert payload["ok"] is True, payload
     data = payload["data"]
     assert [row["id"] for row in data["items"]] == ["strow_p1"]
     assert data["stale_check"] == {"compared_rows": 1, "stale_rows": 1}
     assert data["warnings"] == [stale.STALE_CELL_WARNING]
 
 
-def test_results_rows_unknown_where_field_lists_the_available_names(invoke, fake) -> None:
+async def test_results_rows_unknown_where_field_lists_the_available_names(invoke, fake) -> None:
     fake.add_panel_tables()
-    code, payload = invoke("results", "rows", "docpart_panel1", "--where", "Operator=me")
-    assert code == 2
+    payload = await invoke("results_rows", part_id="docpart_panel1", where=["Operator=me"])
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "validation_error"
     details = payload["error"]["details"]
     assert details["unknown_fields"] == ["Operator"]
     assert details["available_display_names"] == ["Processing run", "Sample"]

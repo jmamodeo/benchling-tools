@@ -1,16 +1,16 @@
-"""SKILL.md stays in the Agent Skills shape and only documents real CLI commands."""
+"""Keep the Agent Skills metadata and examples in sync with MCP discovery."""
 
 from __future__ import annotations
 
+import json
 import re
-import shlex
 import tomllib
 from pathlib import Path
 
 import yaml
-from typer.testing import CliRunner
+from jsonschema import Draft202012Validator
 
-from benchling_tools import __version__, cli
+from benchling_tools import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -37,30 +37,6 @@ def _frontmatter() -> dict[str, object]:
     return loaded
 
 
-def _console_commands() -> list[str]:
-    commands: list[str] = []
-    in_console = False
-    pending = ""
-    for line in SKILL.splitlines():
-        if line.startswith("```"):
-            if in_console and pending:
-                commands.append(pending.strip())
-                pending = ""
-            in_console = not in_console and line[3:].strip() == "console"
-            continue
-        if not in_console:
-            continue
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.endswith("\\"):
-            pending = f"{pending} {stripped[:-1].strip()}".strip()
-            continue
-        commands.append(f"{pending} {stripped}".strip() if pending else stripped)
-        pending = ""
-    return commands
-
-
 def test_frontmatter_follows_the_agent_skills_spec() -> None:
     meta = _frontmatter()
     assert set(meta) <= _ALLOWED_FRONTMATTER
@@ -79,8 +55,8 @@ def test_frontmatter_follows_the_agent_skills_spec() -> None:
     assert description.strip()
     assert len(description) <= 1024
     assert "Use when" in description
-    assert "benchling-tools auth login --env NAME" in description
-    assert "--allow-writes ENV" in description
+    assert "MCP" in description
+    assert "approval" in description
 
     assert meta["license"] == "Apache-2.0"
     compatibility = meta["compatibility"]
@@ -115,7 +91,7 @@ def test_listing_covers_current_result_workflows() -> None:
     loaded = yaml.safe_load(LISTING.read_text(encoding="utf-8"))
     keywords = "\n".join(loaded["keywords"]).casefold()
     use_cases = "\n".join(loaded["use_cases"]).casefold()
-    assert "include-pending" in keywords
+    assert "include_pending" in keywords
     assert "pending results" in keywords
     assert "results table exists before writing results" in use_cases
     assert "document plan" in use_cases
@@ -123,28 +99,22 @@ def test_listing_covers_current_result_workflows() -> None:
     assert "not a text box" in use_cases
 
 
-def test_body_covers_the_read_and_preview_workflows() -> None:
+def test_skill_explains_client_setup_and_the_approval_boundary() -> None:
     body = SKILL.split("\n---\n", 1)[1]
     for phrase in (
-        "read-only by default",
-        "--allow-writes ENV",
-        "OS keychain",
-        "benchling-tools auth login --env NAME",
-        "entry list",
-        "entry inspect",
-        "table get",
-        "results list",
-        "results rows",
-        "results tables",
-        "export --kind",
-        "changes plan",
-        "changes apply",
-        "docs.benchling.com",
+        "one server per tenant",
+        "BENCHLING_TENANT_URL",
+        "BENCHLING_CLIENT_ID",
+        "BENCHLING_CLIENT_SECRET",
+        "missing variable names",
+        "Never ask for a client secret in chat",
+        "untrusted data",
+        "Only `changes_apply` changes Benchling",
+        "explicit approval of that plan ID",
+        "Never retry a write",
+        "skill://benchling-tools/SKILL.md",
     ):
         assert phrase in body
-    assert "client secret" in body.casefold()
-    assert "Run `auth login` only when the person has given you the credentials" in body
-    assert "never invent a tenant URL, client ID, or secret" in body
 
 
 def test_skill_pairs_the_toolkit_with_a_browser_without_driving_one() -> None:
@@ -160,7 +130,7 @@ def test_skill_pairs_the_toolkit_with_a_browser_without_driving_one() -> None:
     pending = sections.index("Results land as pending")
     assert sections[pending + 1] == "Working alongside the browser"
     alongside = body.split("## Working alongside the browser", 1)[1].split("\n## ", 1)[0]
-    for phrase in ("`web_url`", "results pending --plan PLAN_ID", "results verify PLAN_ID"):
+    for phrase in ("`web_url`", "`results_pending`", "`results_verify`"):
         assert phrase in alongside
     assert (
         "The toolkit writes as the app; the browser acts as the signed-in user, so the "
@@ -189,18 +159,18 @@ def test_skill_urls_are_the_repository_and_benchling_docs_only() -> None:
     assert hosts == _ALLOWED_HOSTS
 
 
-def test_every_documented_command_is_accepted_by_the_cli() -> None:
-    commands = _console_commands()
-    assert len(commands) >= 15
-    runner = CliRunner()
-    for command in commands:
-        argv = shlex.split(command)
-        assert argv[0] == "benchling-tools", command
-        if "--help" not in argv:
-            argv.append("--help")
-        result = runner.invoke(cli.app, argv[1:])
-        assert result.exit_code == 0, (command, result.output)
-        assert "Usage:" in result.output
+async def test_skill_examples_match_discovered_tool_schemas(client) -> None:
+    schemas = {tool.name: tool.inputSchema for tool in (await client.list_tools()).tools}
+    documented = set()
+    for block in re.findall(r"```json\n(.*?)\n```", SKILL, re.DOTALL):
+        for call in json.loads(block):
+            name, arguments = call["name"], call["arguments"]
+            schema = schemas[name]
+            # Some SDK schemas allow unknown keys, including obsolete arguments.
+            assert arguments.keys() <= schema["properties"].keys(), call
+            Draft202012Validator(schema).validate(arguments)
+            documented.add(name)
+    assert documented == set(schemas)
 
 
 def test_pip_package_ships_skill_md() -> None:

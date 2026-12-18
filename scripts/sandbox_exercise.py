@@ -1,7 +1,7 @@
 """Interactive, opt-in concurrency and table-write exercise for a Benchling sandbox.
 
-The named environment must already exist. Run ``benchling-tools auth login --env NAME``
-in your own terminal first; this script never reads a client secret.
+For maintainers only. Use the same three BENCHLING_* environment variables
+as the MCP server, pointing at a disposable sandbox tenant.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def comparable_table(table: dict[str, Any], row: int, column: int) -> dict[str, 
 
 async def run(args: argparse.Namespace) -> None:
     """Run the interactive exercise; exits via SystemExit if any verification step fails."""
-    runtime = Runtime(args.env)
+    runtime = Runtime()
     try:
         target = await runtime.service.get_table_for_entry(args.entry, args.table_part)
         table = target["table"]
@@ -113,7 +113,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Exercise stale-plan rejection and a targeted write in a sandbox entry."
     )
-    parser.add_argument("--env", required=True)
     parser.add_argument("--entry", required=True)
     parser.add_argument("--table-part", required=True)
     parser.add_argument("--row", type=int, required=True)

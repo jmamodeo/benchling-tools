@@ -1,4 +1,4 @@
-"""entry inspect and section get skip the linked-results walk they never return."""
+"""entry_inspect and section_get skip the linked-results walk they never return."""
 
 from __future__ import annotations
 
@@ -84,25 +84,10 @@ async def test_full_entry_get_is_partial_when_linked_results_fail(runtime, fake)
     assert snapshot["results"] == []
 
 
-def test_cli_entry_get_full_partial_and_inspect_complete_on_failed_walk(
-    benchling_env, fake, monkeypatch
-) -> None:
-    import json
-
-    from conftest import runtime_for
-    from typer.testing import CliRunner
-
-    from benchling_tools import cli
-
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
+async def test_mcp_entry_get_full_partial_and_inspect_complete_on_failed_walk(invoke, fake) -> None:
     _fail_results(fake)
-    runner = CliRunner()
-    full = json.loads(
-        runner.invoke(cli.app, ["entry", "get", ENTRY_ID, "--full", "--env", "sandbox"]).stdout
-    )["data"]
+    full = (await invoke("entry_get", reference=ENTRY_ID, full=True))["data"]
     assert full["completeness"] == "partial"
-    assert "linked_results_unavailable" in {i["reason"] for i in full["issues"]}
-    inspected = json.loads(
-        runner.invoke(cli.app, ["entry", "inspect", ENTRY_ID, "--env", "sandbox"]).stdout
-    )["data"]
+    assert "linked_results_unavailable" in _reasons(full)
+    inspected = (await invoke("entry_inspect", reference=ENTRY_ID))["data"]
     assert "linked_results_unavailable" not in _reasons(inspected)

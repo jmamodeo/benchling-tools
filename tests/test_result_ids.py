@@ -1,15 +1,10 @@
-"""results get, list, pending and verify accept and return both V2 and V3 result ids."""
+"""Result reads and verification accept and return both V2 and V3 result ids."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
-from conftest import plain_stdout, runtime_for
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import cli
 from benchling_tools.errors import NotFoundError, ValidationError
 
 TABLE = "strtbl_example"
@@ -215,18 +210,7 @@ async def test_verify_and_pending_read_a_plan_whose_task_gave_only_v3_ids(runtim
     assert v3_ids_sent_to_bulk_get(fake) == []
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
-
-
-def test_cli_get_list_and_pending_take_either_id(invoke, fake) -> None:
+async def test_mcp_get_list_and_pending_take_either_id(invoke, fake) -> None:
     fake.assay_results.append(
         {
             "id": "00000000-0000-4000-8000-000000000001",
@@ -239,24 +223,19 @@ def test_cli_get_list_and_pending_take_either_id(invoke, fake) -> None:
     )
     v2_id = "00000000-0000-4000-8000-000000000001"
     for ref in (v2_id, "result_up1"):
-        code, payload = invoke("results", "get", ref)
-        assert code == 0, payload
+        payload = await invoke("results_get", result_id=ref)
+        assert payload["ok"] is True, payload
         assert (payload["data"]["v2_id"], payload["data"]["v3_id"]) == (v2_id, "result_up1")
-        code, payload = invoke("results", "list", "--id", ref)
-        assert code == 0, payload
-        assert [(i["v2_id"], i["v3_id"]) for i in payload["data"]["items"]] == [
-            (v2_id, "result_up1")
-        ]
-        code, payload = invoke("results", "pending", "--id", ref)
-        assert code == 0, payload
-        assert [(i["v2_id"], i["v3_id"]) for i in payload["data"]["items"]] == [
-            (v2_id, "result_up1")
-        ]
+        for tool in ("results_list", "results_pending"):
+            page = await invoke(tool, result_ids=[ref])
+            assert page["ok"] is True, page
+            assert [(i["v2_id"], i["v3_id"]) for i in page["data"]["items"]] == [
+                (v2_id, "result_up1")
+            ]
 
 
-def test_cli_get_of_an_unknown_v2_id_is_a_namespaced_not_found(invoke, fake) -> None:
-    code, payload = invoke("results", "get", MISSING_V2)
-    assert code == 4
+async def test_mcp_get_of_an_unknown_v2_id_is_a_namespaced_not_found(invoke, fake) -> None:
+    payload = await invoke("results_get", result_id=MISSING_V2)
     assert payload["ok"] is False
     assert payload["error"]["code"] == "not_found"
     assert payload["error"]["details"]["id_namespace"] == "v2_assay_result"
@@ -264,14 +243,11 @@ def test_cli_get_of_an_unknown_v2_id_is_a_namespaced_not_found(invoke, fake) -> 
     assert "v2_assay_result" in payload["error"]["message"]
 
 
-@pytest.mark.parametrize(
-    "path",
-    [("results", "get"), ("results", "list"), ("results", "pending"), ("results", "verify")],
-)
-def test_help_says_both_namespaces_are_accepted_and_returned(path) -> None:
-    help_text = plain_stdout([*path, "--help"])
-    for token in ("result_", "UUID", "v2_id", "v3_id"):
-        assert token in help_text, (path, token)
+async def test_tool_descriptions_explain_both_namespaces(client) -> None:
+    descriptions = {tool.name: tool.description for tool in (await client.list_tools()).tools}
+    for name in ("results_get", "results_list", "results_pending", "results_verify"):
+        for token in ("result_", "UUID", "v2_id", "v3_id"):
+            assert token in descriptions[name], (name, token)
 
 
 async def test_get_of_a_v2_record_without_a_v3_id_is_not_found(runtime, fake) -> None:

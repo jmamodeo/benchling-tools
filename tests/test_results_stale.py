@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID
-from typer.testing import CliRunner
 
-from benchling_tools import cli, stale
+from benchling_tools import stale
 
 PART = "docpart_rt1"
 FIELD = "assayfield_ct"
@@ -289,35 +285,24 @@ async def test_results_get_skips_tables_of_another_schema(runtime, fake) -> None
     assert not any("document-part-results-table" in call.path for call in fake.calls)
 
 
-@pytest.fixture
-def invoke(benchling_env, fake, monkeypatch):
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-
-    def run(*args: str):
-        result = CliRunner().invoke(cli.app, [*args, "--env", "sandbox"])
-        return result.exit_code, json.loads(result.stdout)
-
-    return run
-
-
-def test_cli_results_rows_and_get_carry_the_re_sync_warning(invoke, fake) -> None:
+async def test_mcp_results_rows_and_get_carry_the_re_sync_warning(invoke, fake) -> None:
     _linked_table(fake, {"__typename": "IntegerValue", "value": 15})
-    code, rows = invoke("results", "rows", PART)
-    assert code == 0, rows
+    rows = await invoke("results_rows", part_id=PART)
+    assert rows["ok"] is True, rows
     assert rows["data"]["warnings"] == [stale.STALE_CELL_WARNING]
     assert rows["data"]["items"][0]["stale_cells"][0]["result_value"] == 15
 
-    code, got = invoke("results", "get", "result_1")
-    assert code == 0, got
+    got = await invoke("results_get", result_id="result_1")
+    assert got["ok"] is True, got
     assert got["data"]["id"] == "result_1"
     assert got["data"]["table_check"]["status"] == "stale"
     assert got["data"]["warnings"] == [stale.STALE_CELL_WARNING]
     assert fake.writes() == []
 
 
-def test_cli_results_rows_in_sync_has_no_warning(invoke, fake) -> None:
+async def test_mcp_results_rows_in_sync_has_no_warning(invoke, fake) -> None:
     _linked_table(fake, {"__typename": "IntegerValue", "value": 12})
-    code, rows = invoke("results", "rows", PART)
-    assert code == 0, rows
+    rows = await invoke("results_rows", part_id=PART)
+    assert rows["ok"] is True, rows
     assert "warnings" not in rows["data"]
     assert rows["data"]["stale_check"] == {"compared_rows": 1, "stale_rows": 0}

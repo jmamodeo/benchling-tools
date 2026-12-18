@@ -1,9 +1,9 @@
-"""The packaged SKILL.md: locating it, the `benchling-tools skill` commands, the MCP resource,
+"""The packaged SKILL.md: locating it, the MCP resource,
 and the built wheel."""
 
 from __future__ import annotations
 
-import json
+import asyncio
 import os
 import shutil
 import subprocess
@@ -12,10 +12,11 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session as Client
-from typer.testing import CliRunner
 
-from benchling_tools import __version__, cli, skill
+from benchling_tools import __version__, skill
 from benchling_tools.mcp_server import SKILL_RESOURCE_URI, build_mcp_server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,29 +63,8 @@ def test_data_roots_skip_schemes_without_a_data_path(monkeypatch) -> None:
     assert skill._data_roots() == list(dict.fromkeys([Path(sys.prefix), Path(sys.base_prefix)]))
 
 
-def test_skill_path_and_show_print_the_file() -> None:
-    runner = CliRunner()
-    path = runner.invoke(cli.app, ["skill", "path"])
-    assert path.exit_code == 0, path.output
-    assert Path(path.output.strip()).read_bytes() == SKILL_BYTES
-    show = runner.invoke(cli.app, ["skill", "show"])
-    assert show.exit_code == 0, show.output
-    assert show.output.encode("utf-8") == SKILL_BYTES
-
-
-def test_skill_commands_report_a_missing_file(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(skill, "_data_roots", lambda: [tmp_path])
-    monkeypatch.setattr(skill, "_REPO_ROOT", tmp_path)
-    for command in ("path", "show"):
-        result = CliRunner().invoke(cli.app, ["skill", command])
-        assert result.exit_code == int(skill.NotFoundError.exit_code)
-        payload = json.loads(result.output)
-        assert payload["ok"] is False
-        assert payload["error"]["code"] == "not_found"
-
-
-async def test_mcp_serves_skill_md_as_a_resource(pool) -> None:
-    async with Client(build_mcp_server(pool)._mcp_server) as client:
+async def test_mcp_serves_skill_md_as_a_resource() -> None:
+    async with Client(build_mcp_server()._mcp_server) as client:
         listed = await client.list_resources()
         assert [str(item.uri) for item in listed.resources] == [SKILL_RESOURCE_URI]
         assert listed.resources[0].mimeType == "text/markdown"
@@ -110,6 +90,32 @@ def _wheel(tmp_path: Path) -> Path:
     wheels = sorted(out.glob(f"benchling_tools-{__version__}-*.whl"))
     assert len(wheels) == 1, wheels
     return wheels[0]
+
+
+@pytest.mark.wheel
+async def test_installed_wheel_starts_without_credentials(tmp_path) -> None:
+    server = StdioServerParameters(
+        command="uvx",
+        args=["--from", str(_wheel(tmp_path).resolve()), "benchling-tools"],
+        cwd=tmp_path,
+        env={"BENCHLING_TOOLS_HOME": str(tmp_path / "state")},
+    )
+    async with (
+        asyncio.timeout(120),
+        stdio_client(server) as streams,
+        ClientSession(*streams) as client,
+    ):
+        initialized = await client.initialize()
+        assert initialized.serverInfo.name == "benchling-tools"
+        names = {tool.name for tool in (await client.list_tools()).tools}
+        assert {"auth_status", "doctor", "changes_plan", "changes_apply"} <= names
+        missing = ["BENCHLING_TENANT_URL", "BENCHLING_CLIENT_ID", "BENCHLING_CLIENT_SECRET"]
+        status = await client.call_tool("auth_status", {})
+        assert status.structuredContent["data"] == {"configured": False, "missing": missing}
+        doctor = await client.call_tool("doctor", {})
+        assert doctor.structuredContent["error"]["details"]["missing"] == missing
+        skill_resource = await client.read_resource(SKILL_RESOURCE_URI)
+        assert skill_resource.contents[0].text.encode() == SKILL_BYTES
 
 
 @pytest.mark.wheel

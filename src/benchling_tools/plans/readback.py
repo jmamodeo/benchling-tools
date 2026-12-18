@@ -32,9 +32,9 @@ _STATE_ORDER = {PENDING: 0, ACCEPTED: 1, ARCHIVED: 2}
 
 NO_ENTRY_PLANS_NEXT_STEP = (
     "No applied result upload plan for this entry was found in this BENCHLING_TOOLS_HOME; "
-    "only plans applied from this home are known. For a plan applied from another home, run "
-    "`results pending --plan BUNDLE.json` with a bundle made there by `changes export PLAN_ID "
-    "--output BUNDLE.json`, or run `results pending --schema SCHEMA_ID --created-after TIME`."
+    "only plans applied from this home are known. For a plan applied from another home, "
+    "use changes_export there and pass the bundle path to results_pending as plan_id, "
+    "or call results_pending with schema_id and created_after."
 )
 
 
@@ -130,7 +130,7 @@ def pending_next_step(
     return (
         f"{pending} {noun} pending: Benchling has not added {them} to the results table "
         f"yet.{where} {PENDING_REVIEW} Pending results have no entry yet, so "
-        "`results list --entry` and `results rows` do not show them until they are accepted."
+        "`results_list entry` and `results_rows` do not show them until they are accepted."
     )
 
 

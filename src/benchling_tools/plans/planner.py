@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -43,12 +44,12 @@ from .results import (
 )
 from .table import TablePlanning
 
-# Result IDs named in the `results pending --id` next step of `changes status --task`.
+# Result IDs named in the `results_pending result_ids` next step of `changes_status task_id`.
 _NEXT_STEP_IDS = 20
 
 
 def _check_wait(wait: object, timeout: object) -> None:
-    """Validate the --wait and --timeout values shared by plan and task status."""
+    """Validate the wait and timeout values shared by plan and task status."""
     if not isinstance(wait, bool):
         raise ValidationError("wait must be a boolean")
     if (
@@ -61,7 +62,7 @@ def _check_wait(wait: object, timeout: object) -> None:
 
 
 def _task_next_step(status: dict[str, Any]) -> str:
-    """What to do next after reading one task with `changes status --task`."""
+    """What to do next after reading one task with `changes_status task_id`."""
     state = status["result_state"]
     task_id = status["task_id"]
     error = status.get("remote_task_error")
@@ -69,23 +70,25 @@ def _task_next_step(status: dict[str, Any]) -> str:
         return (
             "Benchling has no task with this ID. It keeps a task only for a while (its 404 "
             "says the task may have expired), so running this again will not help. Read the "
-            "created results with `results pending --id …` from the app's log, or with "
-            "`results list --entry ENTRY` once they are accepted."
+            "created results with results_pending using result_ids from the app's log, or with "
+            "results_list using entry once they are accepted."
         )
     if "remote_task_error" in status:
         return (
             "The task could not be read; see remote_task_error, then run "
-            f"`changes status --task {task_id}` again."
+            f"changes_status with task_id={task_id} again."
         )
     if state == "submission_running":
-        return f"The task is still running; run `changes status --task {task_id} --wait`."
+        return (
+            f"The task is still running; call changes_status with task_id={task_id} and wait=true."
+        )
     if state == "submission_failed":
         return "The task failed; check message and errors for what Benchling reported."
     if state == "pending_integration":
         ids = status["record_ids"]
         if ids:
             shown = ids[:_NEXT_STEP_IDS]
-            command = "results pending " + " ".join(f"--id {item}" for item in shown)
+            command = f"results_pending with result_ids={json.dumps(shown)}"
             more = (
                 f" This names the first {len(shown)} of {len(ids)}; record_ids lists them all."
                 if len(ids) > len(shown)
@@ -103,9 +106,9 @@ def _task_next_step(status: dict[str, Any]) -> str:
 
 # Journal states after an apply that may have created records.
 _APPLIED_STATUSES = frozenset({PlanStatus.SUCCEEDED, PlanStatus.PARTIAL, PlanStatus.UNKNOWN})
-# Pages of 100 read per result schema by ``results capacity --include-schema-pending``.
+# Pages of 100 read per result schema by ``results_capacity include_schema_pending``.
 _SCHEMA_PENDING_PAGES = 20
-# Pages of 100 read per payload schema by ``results verify --payload --created-after``.
+# Pages of 100 read per payload schema by ``results_verify payload created_after``.
 _PAYLOAD_PAGES = 100
 # One verified batch: the batch, its fetched records, its diff, and extra report keys.
 _VerifyUnit = tuple[
@@ -170,7 +173,7 @@ class ChangePlanner(
             )
         if family == PlanFamily.ENTRY:
             if reference is not None:
-                raise ValidationError("Entry creation plans must not specify --entry")
+                raise ValidationError("Entry creation plans must not specify entry")
             entry_id = None
             before, after, preconditions, guarantees, warnings = await self._plan_entry_create(
                 request
@@ -197,7 +200,6 @@ class ChangePlanner(
             "schema_version": "1.0",
             "id": uuid.uuid4().hex,
             "created_at": datetime.now(UTC).isoformat(),
-            "env": self.api.environment.name,
             "tenant_url": self.api.environment.base_url,
             "entry_id": entry_id,
             "family": family.value,
@@ -240,17 +242,6 @@ class ChangePlanner(
         finally:
             lock.release()
 
-    def _check_plan_scope(self, plan: ChangePlan) -> None:
-        """Reject plans created for a different environment or tenant."""
-        if (
-            plan.env != self.api.environment.name
-            or plan.tenant_url != self.api.environment.base_url
-        ):
-            raise ValidationError(
-                "Plan belongs to a different environment or tenant",
-                details={"plan_env": plan.env, "active_env": self.api.environment.name},
-            )
-
     async def _run_family_apply(self, plan: ChangePlan, journal: ChangeJournal) -> dict[str, Any]:
         """Dispatch to the apply routine for the plan's family."""
         if plan.family == PlanFamily.ENTRY:
@@ -266,7 +257,6 @@ class ChangePlanner(
 
     async def _apply_locked(self, plan_id: str) -> dict[str, Any]:
         plan = self.repository.load_plan(plan_id)
-        self._check_plan_scope(plan)
         journal = self.repository.load_journal(plan_id)
         if journal.status != PlanStatus.PENDING:
             raise ConflictError(
@@ -420,7 +410,6 @@ class ChangePlanner(
         """
         _check_wait(wait, timeout)
         plan, journal = self._load_plan_and_journal(plan_reference)
-        self._check_plan_scope(plan)
         status: dict[str, Any] = {
             "plan": plan.model_dump(mode="json"),
             "journal": journal.model_dump(mode="json"),
@@ -552,8 +541,8 @@ class ChangePlanner(
             journal = self.repository.find_plan_file_journal(plan.id, plan_file, bundled_journal)
             if journal is None:
                 raise ValidationError(
-                    "The plan file's applied journal is missing. Export it with "
-                    "`changes export PLAN_ID --output FILE` from the source home.",
+                    "The plan file's applied journal is missing. Call changes_export with "
+                    "plan_id and output from the source home.",
                     details={"plan_id": plan.id},
                 )
         else:
@@ -562,9 +551,8 @@ class ChangePlanner(
         return plan, journal
 
     def _readback_plan(self, plan_reference: str) -> tuple[ChangePlan, ChangeJournal]:
-        """Load an applied result upload plan for read-back in the active environment."""
+        """Load an applied result upload plan for read-back for the active tenant."""
         plan, journal = self._load_plan_and_journal(plan_reference)
-        self._check_plan_scope(plan)
         if plan.family != PlanFamily.RESULTS or plan.preconditions.get("operation") == "update":
             raise ValidationError(
                 "Only result upload plans can be read back",
@@ -572,7 +560,7 @@ class ChangePlanner(
             )
         if journal.status == PlanStatus.PENDING:
             raise ValidationError(
-                "Plan has not been applied yet; run `changes apply` first",
+                "Plan has not been applied yet; run `changes_apply` first",
                 details={"plan_id": plan.id, "status": journal.status.value},
             )
         return plan, journal
@@ -580,7 +568,7 @@ class ChangePlanner(
     async def _submitted_batches(self, journal: ChangeJournal) -> list[dict[str, Any]]:
         """Each submitted batch with its server-assigned record IDs.
 
-        IDs come from the journal. When ``changes status`` has not stored them yet, the
+        IDs come from the journal. When ``changes_status`` has not stored them yet, the
         task is read once without waiting. The journal is not written.
         """
         result = journal.result or {}
@@ -651,7 +639,7 @@ class ChangePlanner(
         """Applied result upload plans in this home for one entry, newest first.
 
         Each plan comes with the time its apply finished. Result updates, plans for
-        another environment or entry, plans never applied or that failed with no write,
+        another tenant or entry, plans never applied or that failed with no write,
         and files that cannot be read are skipped.
         """
         found: list[tuple[ChangePlan, ChangeJournal, datetime]] = []
@@ -665,8 +653,6 @@ class ChangePlanner(
                 plan.family != PlanFamily.RESULTS
                 or plan.preconditions.get("operation") == "update"
                 or plan.entry_id != entry_id
-                or plan.env != self.api.environment.name
-                or plan.tenant_url != self.api.environment.base_url
                 or journal.status not in _APPLIED_STATUSES
             ):
                 continue
@@ -754,8 +740,8 @@ class ChangePlanner(
         no entry filter, and a pending result has no entry until it is accepted, so only
         records whose ``entryId`` is null (and that are not archived) are kept. At most
         ``_SCHEMA_PENDING_PAGES`` pages of 100 are read; the flag is false when more
-        remain. ``results capacity --include-schema-pending`` and ``--include-pending``
-        with ``--pending-created-after`` both use it.
+        remain. ``results_capacity include_schema_pending`` and ``include_pending``
+        with ``pending_created_after`` both use it.
         """
         records: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -787,7 +773,7 @@ class ChangePlanner(
         """Still-pending results for one entry, from this home's plans and a schema window.
 
         Benchling has no API filter for pending results by entry, so the records come
-        from the same plans and journals ``results pending --entry`` reads (``source``
+        from the same plans and journals ``results_pending entry`` reads (``source``
         ``this_home``, each with its ``table_id``). With ``created_after``, pending
         results of each schema in ``schema_ids`` created at or after it are added
         (``source`` ``schema_window``, ``table_id`` null): Benchling ties them to no
@@ -848,7 +834,7 @@ class ChangePlanner(
         limit: int = 100,
         created_after: str | None = None,
     ) -> dict[str, Any]:
-        """The ``pending`` block ``results list --include-pending`` adds to a page.
+        """The ``pending`` block ``results_list include_pending`` adds to a page.
 
         Pending results have no entry until accepted, so V3 ``entry.eq`` does not
         list them. They are read back from this home's applied upload plans for the
@@ -915,15 +901,15 @@ class ChangePlanner(
 
         With ``plan_id`` (a saved plan or portable bundle) or ``spec`` (a result upload
         spec) the planned rows are counted per table; otherwise current usage only. It
-        is the check ``changes plan --family results`` runs. Nothing is written or saved.
+        is the check ``changes_plan family results`` runs. Nothing is written or saved.
         ``include_schema_pending`` with ``created_after`` also counts pending results of
         each table's schema created since then on any entry; that count is reported
         and not used for ``fits``.
         """
         if plan_id is not None and spec is not None:
-            raise ValidationError("Pass only one of --plan, --spec, or --spec-json")
+            raise ValidationError("Pass only one of plan_id or spec")
         if include_schema_pending != (created_after is not None):
-            raise ValidationError("--include-schema-pending and --created-after go together")
+            raise ValidationError("include_schema_pending and created_after go together")
         resolved = await self.service.resolve_entry(entry)
         entry_id = resolved["entry_id"]
         planned: dict[str, int] = {}
@@ -931,7 +917,6 @@ class ChangePlanner(
         source: dict[str, Any] = {"mode": "current"}
         if plan_id is not None:
             plan, journal = self._load_plan_and_journal(plan_id)
-            self._check_plan_scope(plan)
             if plan.family != PlanFamily.RESULTS or plan.preconditions.get("operation") == "update":
                 raise ValidationError(
                     "Only result upload plans add rows to a results table",

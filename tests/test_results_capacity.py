@@ -1,16 +1,11 @@
-"""Results-table row capacity: the changes plan check and the results capacity report."""
+"""Results-table row capacity: the changes_plan check and the results_capacity report."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
-from conftest import runtime_for
 from fake_benchling import ENTRY_ID, TABLE_PART
-from typer.testing import CliRunner
 
-from benchling_tools import capacity, cli
-from benchling_tools.config import ConfigStore
+from benchling_tools import capacity
 from benchling_tools.errors import NotFoundError, UpstreamError, ValidationError
 from benchling_tools.plans import blobs
 from benchling_tools.plans.planner import ChangePlanner
@@ -45,8 +40,8 @@ def only_table(report: dict) -> dict:
     return table
 
 
-def sidecars() -> list:
-    directory = ConfigStore().uploads_dir
+def sidecars(runtime) -> list:
+    directory = runtime.repository.config.uploads_dir
     return sorted(directory.iterdir()) if directory.exists() else []
 
 
@@ -88,7 +83,7 @@ async def test_plan_over_the_row_limit_is_refused_before_any_file_is_staged(
     assert table["fits"] is False
     assert "new entry or another results table" in error.details["hint"]
     assert staged == []
-    assert sidecars() == []
+    assert sidecars(runtime) == []
     assert fake.writes() == []
     assert list(runtime.repository.config.plans_dir.glob("*.json")) == []
 
@@ -374,18 +369,11 @@ async def test_a_table_without_a_schema_has_no_schema_pending(runtime, fake) -> 
     assert only_table(data)["pending_schema"] is None
 
 
-def test_cli_capacity_reads_a_spec_file_and_exits_zero_when_it_does_not_fit(
-    benchling_env, fake, monkeypatch, tmp_path
-) -> None:
+async def test_mcp_capacity_reports_when_an_inline_spec_does_not_fit(invoke, fake) -> None:
     fake.add_example_results_part(row_count=992)
-    monkeypatch.setattr(cli, "Runtime", lambda environment: runtime_for(fake, environment))
-    path = tmp_path / "spec.json"
-    path.write_text(json.dumps(spec(9)))
-    result = CliRunner().invoke(
-        cli.app, ["results", "capacity", ENTRY_ID, "--spec", str(path), "--env", "sandbox"]
-    )
-    assert result.exit_code == 0, result.stdout
-    data = json.loads(result.stdout)["data"]
+    result = await invoke("results_capacity", reference=ENTRY_ID, spec=spec(9))
+    assert result["ok"] is True, result
+    data = result["data"]
     assert data["fits"] is False
     assert only_table(data)["remaining_without_pending"] == -1
     assert fake.writes() == []

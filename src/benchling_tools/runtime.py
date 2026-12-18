@@ -1,85 +1,95 @@
-"""Wiring of auth, API client, service and planner for one or more environments."""
+"""One tenant per stdio process. Discovery and diagnostics work before setup."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+from functools import cached_property
 
 import httpx
+from pydantic import ValidationError as ModelValidationError
 
 from .api import BenchlingAPI
 from .auth import AuthManager
-from .environment import EnvironmentConfigStore
-from .keychain import Keychain
+from .config import ConfigStore
+from .errors import AuthenticationError, ValidationError
+from .models import Environment
 from .plans import ChangePlanner, PlanRepository
+from .redact import register_secret
 from .services import BenchlingService
 
 
 class Runtime:
-    """Fully wired object graph for one resolved environment."""
+    """Snapshot client configuration once, opening clients only when needed."""
 
     def __init__(
         self,
-        env: str | None,
         *,
-        config: EnvironmentConfigStore | None = None,
-        secrets: Mapping[str, str] | None = None,
         async_http: httpx.AsyncClient | None = None,
         download_transport: httpx.AsyncBaseTransport | None = None,
         auth_http: httpx.Client | None = None,
     ) -> None:
-        self.config = config or EnvironmentConfigStore()
-        self.environment = self.config.resolve(env)
-        self.secrets = secrets if secrets is not None else load_secrets(self.environment.name)
-        self.auth = AuthManager(self.secrets, http=auth_http)
-        self.api = BenchlingAPI(
-            self.environment, self.auth, http=async_http, download_transport=download_transport
-        )
-        self.service = BenchlingService(self.api)
-        self.repository = PlanRepository(self.config)
-        self.planner = ChangePlanner(self.service, self.api, self.repository)
+        self._url = os.getenv("BENCHLING_TENANT_URL", "").strip()
+        self._client_id = os.getenv("BENCHLING_CLIENT_ID", "").strip()
+        self._secret = os.getenv("BENCHLING_CLIENT_SECRET", "")
+        register_secret(self._secret)
+        self.missing = [
+            name
+            for name, value in (
+                ("BENCHLING_TENANT_URL", self._url),
+                ("BENCHLING_CLIENT_ID", self._client_id),
+                ("BENCHLING_CLIENT_SECRET", self._secret),
+            )
+            if not value.strip()
+        ]
+        self._http = async_http
+        self._download_transport = download_transport
+        self._auth_http = auth_http
+        self._api: BenchlingAPI | None = None
+
+    @cached_property
+    def environment(self) -> Environment:
+        if self.missing:
+            raise AuthenticationError(
+                "Missing MCP client configuration: " + ", ".join(self.missing),
+                details={"missing": self.missing},
+            )
+        try:
+            return Environment.model_validate(
+                {"tenant_url": self._url, "client_id": self._client_id}
+            )
+        except ModelValidationError:
+            raise ValidationError(
+                "Invalid BENCHLING_TENANT_URL: expected an HTTPS host without credentials."
+            ) from None
+
+    @property
+    def api(self) -> BenchlingAPI:
+        if self._api is None:
+            self._api = BenchlingAPI(
+                self.environment,
+                AuthManager(self._secret, http=self._auth_http),
+                http=self._http,
+                download_transport=self._download_transport,
+            )
+        return self._api
+
+    @cached_property
+    def service(self) -> BenchlingService:
+        return BenchlingService(self.api)
+
+    @cached_property
+    def config(self) -> ConfigStore:
+        return ConfigStore(self.environment.base_url)
+
+    @cached_property
+    def repository(self) -> PlanRepository:
+        return PlanRepository(self.config)
+
+    @cached_property
+    def planner(self) -> ChangePlanner:
+        return ChangePlanner(self.service, self.api, self.repository)
 
     async def close(self) -> None:
-        """Release HTTP clients owned by the API and auth layers."""
-        await self.api.close()
-        self.auth.close()
-
-
-class RuntimePool:
-    """Lazily create and cache one Runtime per environment."""
-
-    def __init__(
-        self,
-        *,
-        config: EnvironmentConfigStore | None = None,
-        secrets: Mapping[str, str] | None = None,
-        runtimes: dict[str, Runtime] | None = None,
-    ) -> None:
-        self.config = config or EnvironmentConfigStore()
-        self.secrets = secrets
-        self._runtimes: dict[str, Runtime] = dict(runtimes or {})
-
-    def available(self) -> list[str]:
-        """Sorted names of cached runtimes plus environments saved in environments.json."""
-        return sorted(set(self._runtimes) | set(self.config.metadata()))
-
-    def get(self, env: str) -> Runtime:
-        """Return the cached runtime, building it on first use; raises if the environment is invalid."""
-        runtime = self._runtimes.get(env)
-        if runtime is None:
-            runtime = Runtime(env, config=self.config, secrets=self.secrets)
-            self._runtimes[runtime.environment.name] = runtime
-        return runtime
-
-    async def close(self) -> None:
-        """Empty the cache and close every runtime."""
-        runtimes, self._runtimes = list(self._runtimes.values()), {}
-        for runtime in runtimes:
-            await runtime.close()
-
-
-def load_secrets(name: str, keychain: Keychain | None = None) -> dict[str, str]:
-    """Read one environment's client secret from the OS keychain."""
-    secret = (keychain or Keychain()).get(name)
-    if secret is None:
-        return {}
-    return {name: secret}
+        if self._api is not None:
+            await self._api.close()
+            self._api.auth.close()

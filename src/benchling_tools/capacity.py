@@ -1,7 +1,7 @@
 """Results-table row capacity: how many rows a notebook results table can still take.
 
-Benchling limits a results table to 1,000 rows. ``changes plan --family results``
-and ``results capacity`` use the same reads and arithmetic here, so the report is
+Benchling limits a results table to 1,000 rows. ``changes_plan family results``
+and ``results_capacity`` use the same reads and arithmetic here, so the report is
 the check a plan runs. Rows come from V3 ``rowCount`` on
 ``GET /document-part-results-table/{id}``. The V2 ``strtbl_…`` table is matched to
 its V3 part with ``BenchlingService.document_part_for_listed_table``.
@@ -153,7 +153,7 @@ async def add_table_counts(
     ``placeholder_rows`` to each listed V2 results table, in place.
 
     This is ``read_table_usage`` over tables the caller already listed, so
-    ``results tables`` reports the same numbers as ``results capacity``. A table
+    ``results_tables`` reports the same numbers as ``results_capacity``. A table
     no single part matches gets null counts and ``count_note``.
     """
     if not tables:
