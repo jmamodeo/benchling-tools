@@ -302,6 +302,11 @@ def _v3_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _ref_id(value: Any) -> Any:
+    """The id of a V3 ref object, or the value itself when it is an id."""
+    return value.get("id") if isinstance(value, dict) else value
+
+
 def _result_schema_id(item: dict[str, Any]) -> str | None:
     """V2 ``schemaId`` or the V3 ``schema`` ref."""
     schema_id = item.get("schemaId")
@@ -2199,6 +2204,23 @@ class FakeBenchling:
             items = [r for r in items if _result_entry_id(r) == call.params["entry.eq"]]
         if "schema.eq" in call.params:
             items = [r for r in items if _result_schema_id(r) == call.params["schema.eq"]]
+        created = {
+            "createdAt.gte": lambda a, b: a >= b,
+            "createdAt.lte": lambda a, b: a <= b,
+        }
+        for key, keep in created.items():
+            if key in call.params:
+                items = [r for r in items if keep(str(r.get("createdAt") or ""), call.params[key])]
+        if "project.eq" in call.params:
+            items = [
+                r
+                for r in items
+                if _ref_id(r.get("project")) == call.params["project.eq"]
+                or r.get("projectId") == call.params["project.eq"]
+            ]
+        if "creator.anyOf" in call.params:
+            wanted = call.params["creator.anyOf"].split(",")
+            items = [r for r in items if _ref_id(r.get("creator")) in wanted]
         return self._page(deepcopy(items), call, self.results_page_size)
 
     def _get_result(self, call: Call, result_id: str) -> tuple[int, dict[str, Any]]:

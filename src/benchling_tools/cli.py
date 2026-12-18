@@ -18,10 +18,19 @@ import typer
 from pydantic import WithJsonSchema
 from typer.core import TyperGroup
 
-from . import __version__, capacity, listing
+from . import __version__, capacity, insights, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
-from .commands import CLI_ONLY_ATTR, TOOL_ATTR, Call, Command, McpParam, declare, surface_text
+from .commands import (
+    CLI_ONLY_ATTR,
+    TOOL_ATTR,
+    Call,
+    Command,
+    McpParam,
+    declare,
+    mcp_integer,
+    surface_text,
+)
 from .credentials import build_environment, collect_status, login, login_fix_values, logout
 from .environment import (
     ENV_NAME,
@@ -42,6 +51,7 @@ from .keychain import Keychain, bind_login_fix
 from .models import Envelope, PlanFamily
 from .redact import redact_text
 from .results_diff import diff_results
+from .results_find import DEFAULT_MAX_PAGES, MAX_PAGES_LIMIT, find_results
 from .row_filter import count_tables, filter_page, parse_where
 from .runtime import Runtime
 from .services import part_content
@@ -176,6 +186,12 @@ results_app = typer.Typer(help="Read result records and results-table rows.")
 blob_app = typer.Typer(help="Read blob or attachment metadata and download files.")
 container_app = typer.Typer(help="Read and search inventory containers.")
 container_schema_app = typer.Typer(help="List container schemas.")
+insights_app = typer.Typer(
+    help="Read Insights dashboards, their blocks, and custom warehouse views."
+)
+insights_dashboards_app = typer.Typer(help="List and read Insights SQL dashboards.")
+insights_blocks_app = typer.Typer(help="Read Insights SQL dashboard blocks.")
+insights_views_app = typer.Typer(help="List and read custom warehouse views.")
 changes_app = typer.Typer(help="Preview and explicitly apply safe changes.")
 mcp_app = typer.Typer(help="Run the local MCP server.")
 skill_app = typer.Typer(help="Locate and print the SKILL.md installed with this package.")
@@ -194,6 +210,10 @@ app.add_typer(results_app, name="results")
 app.add_typer(blob_app, name="blob")
 app.add_typer(container_app, name="container")
 container_app.add_typer(container_schema_app, name="schema")
+app.add_typer(insights_app, name="insights")
+insights_app.add_typer(insights_dashboards_app, name="dashboards")
+insights_app.add_typer(insights_blocks_app, name="blocks")
+insights_app.add_typer(insights_views_app, name="views")
 app.add_typer(changes_app, name="changes")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(skill_app, name="skill")
@@ -1385,6 +1405,94 @@ async def results_list(
     return page
 
 
+_MAX_PAGES_HELP = f"Most pages of 100 results to scan per source, from 1 to {MAX_PAGES_LIMIT} (default {DEFAULT_MAX_PAGES})."
+
+
+@results_app.command("find")
+@command(read_only=True, mcp_params={"max_pages": mcp_integer(_MAX_PAGES_HELP)})
+async def results_find(
+    call: Call,
+    schema: str = typer.Option(
+        ...,
+        "--schema",
+        help="Result schema ID (assaysch_…) or exact result schema name. Required.",
+    ),
+    where: list[str] | None = typer.Option(
+        None,
+        "--where",
+        help=(
+            "FIELD=VALUE; repeatable, all must match. FIELD is a field display name, "
+            "system name, or field-definition id. Matched client-side, exactly as text."
+        ),
+    ),
+    created_after: str | None = typer.Option(
+        None,
+        "--created-after",
+        help="RFC 3339 time, e.g. 2026-11-19T00:00:00Z; results created at or after it.",
+    ),
+    created_before: str | None = typer.Option(
+        None,
+        "--created-before",
+        help="RFC 3339 time; results created at or before it.",
+    ),
+    project: str | None = typer.Option(
+        None, "--project", help="Project ID. Keeps only results in that project."
+    ),
+    creator: list[str] | None = typer.Option(
+        None,
+        "--creator",
+        help="Creator user ID (ent_…) or exact handle; repeatable, any of them.",
+    ),
+    max_pages: int = typer.Option(
+        DEFAULT_MAX_PAGES,
+        "--max-pages",
+        min=1,
+        max=MAX_PAGES_LIMIT,
+        help=_MAX_PAGES_HELP,
+    ),
+    cursor: str | None = typer.Option(
+        None, "--cursor", help="next_token from a scan that stopped at --max-pages."
+    ),
+) -> Any:
+    """Find results of one schema by field value across entries, grouped by entry.
+
+    Answers "which entries hold this run or tube?". Benchling has no server-side
+    filter on a text field value, so the scan sends the filters V3 GET /result/items
+    supports (schema, created time, project, creator), reads pages of 100 results
+    oldest first, and matches each --where FIELD=VALUE locally. A value matches when
+    it is exactly VALUE as text; a link field matches on the linked id; a
+    multi-value field matches when any value does. Without --where every result the
+    filters keep is returned.
+
+    entries lists one group per entry, in the order first matched, each with
+    entry_id, matched, and results. A pending result has no entry until a person
+    accepts it, so pending results are listed under pending and each result has
+    status (accepted or pending) and pending. Each result has id and v3_id (the V3
+    result_… id, or its V2 UUID if a V2 pending result has no v3Id), entry_id,
+    created_at, creator_id, project_id, and matched_fields, the value of each
+    --where field under its display name. Archived results are
+    skipped and counted in archived_skipped.
+
+    The scan reads at most --max-pages pages per source. When Benchling has more
+    results after
+    that, complete is false, truncated is true, next_token is set, and limit_note
+    says the scan was cut short; continue with --cursor NEXT_TOKEN, raise
+    --max-pages, or narrow the filters. An unknown --where field is a
+    validation_error listing the schema's fields. Reads only.
+    """
+    return await find_results(
+        call.runtime.service,
+        schema=schema,
+        where=where,
+        created_after=created_after,
+        created_before=created_before,
+        project=project,
+        creator=creator,
+        max_pages=max_pages,
+        cursor=cursor,
+    )
+
+
 @results_app.command("get")
 @command(read_only=True)
 async def results_get(
@@ -1933,6 +2041,86 @@ async def results_diff(
         pending=call.runtime.planner.entry_pending_results if include_pending else None,
         pending_created_after=pending_created_after,
     )
+
+
+@insights_dashboards_app.command("list")
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
+async def insights_dashboards_list(
+    call: Call,
+    name: str | None = typer.Option(
+        None, "--name", help="Exact dashboard name, case-insensitive, not a substring."
+    ),
+    creator: list[str] | None = typer.Option(
+        None, "--creator", help="Creator user ID; repeatable, max 100."
+    ),
+    limit: int = typer.Option(50, "--limit", min=1, max=100, help=_LIMIT_HELP),
+    cursor: str | None = typer.Option(None, "--cursor", help=_CURSOR_HELP),
+) -> Any:
+    """List one page of Insights SQL dashboards, without their blocks.
+
+    Reads are definitions only: no query is run. Use insights dashboards get to read a
+    dashboard's blocks and their SQL.
+    """
+    return await insights.list_dashboards(
+        call.runtime.api, name=name, creator=creator, limit=limit, cursor=cursor
+    )
+
+
+@insights_dashboards_app.command("get")
+@command(read_only=True)
+async def insights_dashboards_get(
+    call: Call,
+    dashboard_id: str = typer.Argument(
+        ..., help="SQL dashboard ID, from insights dashboards list."
+    ),
+) -> Any:
+    """Get one Insights SQL dashboard with every block and each block's SQL.
+
+    Blocks are ordered by their index. This returns definitions only; the SQL is not run
+    and no query results are returned.
+    """
+    return await insights.get_dashboard(call.runtime.api, dashboard_id)
+
+
+@insights_blocks_app.command("get")
+@command(read_only=True)
+async def insights_blocks_get(
+    call: Call,
+    block_id: str = typer.Argument(
+        ..., help="SQL dashboard block ID, from insights dashboards get."
+    ),
+) -> Any:
+    """Get one Insights SQL dashboard block and its SQL. The SQL is not run."""
+    return await insights.get_block(call.runtime.api, block_id)
+
+
+@insights_views_app.command("list")
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
+async def insights_views_list(
+    call: Call,
+    limit: int = typer.Option(50, "--limit", min=1, max=100, help=_LIMIT_HELP),
+    cursor: str | None = typer.Option(None, "--cursor", help=_CURSOR_HELP),
+) -> Any:
+    """List one page of custom warehouse views, without their SQL.
+
+    Each row includes exists_in_warehouse, which Benchling updates asynchronously and
+    which can be briefly out of date. Use insights views get to read a view's SQL.
+    """
+    return await insights.list_views(call.runtime.api, limit=limit, cursor=cursor)
+
+
+@insights_views_app.command("get")
+@command(read_only=True)
+async def insights_views_get(
+    call: Call,
+    view_id: str = typer.Argument(..., help="Custom warehouse view ID, from insights views list."),
+) -> Any:
+    """Get one custom warehouse view, its SQL, and whether it exists in the warehouse.
+
+    exists_in_warehouse is updated asynchronously, so it can be briefly out of date.
+    This returns the definition only; the SQL is not run.
+    """
+    return await insights.get_view(call.runtime.api, view_id)
 
 
 @app.command("export")

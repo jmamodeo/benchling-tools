@@ -12,8 +12,9 @@ import inspect
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Any, get_type_hints
 
+from pydantic import BeforeValidator, WithJsonSchema
 from typer.models import ParameterInfo
 
 from .errors import ValidationError
@@ -73,6 +74,34 @@ class Call:
 
     async def close(self) -> None:
         """Release what this call opened."""
+
+
+def _cli_integer(value: Any) -> Any:
+    """Read an MCP integer argument the way the CLI reads the same option.
+
+    The CLI parses option text with ``int()``, so ``"1_0"``, ``"+2"`` and
+    non-ASCII decimal digits are integers there. Pydantic's lax integer instead
+    turns JSON ``true`` into 1 and ``5.0`` or ``"5.0"`` into 5, which the CLI
+    rejects. Refuse booleans and floats, and read a string with ``int()``.
+    """
+    if isinstance(value, bool) or isinstance(value, float):
+        raise ValueError("must be an integer, not a boolean or a float")
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            raise ValueError("must be an integer") from None
+    return value
+
+
+def mcp_integer(description: str) -> McpParam:
+    """An MCP integer argument that accepts what the CLI option accepts."""
+    return McpParam(
+        annotation=Annotated[
+            int, BeforeValidator(_cli_integer), WithJsonSchema({"type": "integer"})
+        ],
+        description=description,
+    )
 
 
 @dataclass(frozen=True)
