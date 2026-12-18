@@ -749,11 +749,45 @@ async def export_entries(
         entries, folder, project, modified_after=modified_after, modified_before=modified_before
     )
     destination = _destination(path, overwrite=replace)
+    api = service.api
+    original_request = api.request
+
+    async def checked_request(*args: Any, **kwargs: Any) -> Any:
+        # The shared pager reads a falsey nextToken such as 0 as the end of the list.
+        # Check replies here, for the several-entry export only, so a malformed token
+        # cannot write an incomplete export. Older commands keep the shared pager.
+        payload = await original_request(*args, **kwargs)
+        token = payload.get("nextToken") if isinstance(payload, dict) else None
+        if token is not None and not isinstance(token, str):
+            path = args[1] if len(args) > 1 else kwargs.get("path")
+            raise UpstreamError(
+                "Benchling returned a pagination token that is not a string",
+                details={"path": path},
+            )
+        return payload
+
+    setattr(api, "request", checked_request)  # noqa: B010
+    try:
+        return await _export_selected_entries(
+            service, selection, destination, selected_format=selected_format, replace=replace
+        )
+    finally:
+        setattr(api, "request", original_request)  # noqa: B010
+
+
+async def _export_selected_entries(
+    service: BenchlingService,
+    selection: dict[str, Any],
+    destination: Path,
+    *,
+    selected_format: str,
+    replace: bool,
+) -> dict[str, Any]:
     chosen = await _select_entries(service, selection)
     tables: list[dict[str, Any]] = []
     loaded: list[tuple[str, str | None, str, list[str], list[dict[str, Any]]]] = []
     for entry_id in chosen:
-        listed = await service.list_result_tables(entry_id)
+        listed = await service.list_result_tables(entry_id, strict_structure=True)
         for note in listed["items"]:
             table_id = str(note["table_id"])
             columns, rows, source = await _load_listed_table(
@@ -897,7 +931,12 @@ async def _select_entries(service: BenchlingService, selection: dict[str, Any]) 
         )
         for item in page["items"]:
             entry_id = item.get("id")
-            if isinstance(entry_id, str) and entry_id and entry_id not in chosen:
+            if not isinstance(entry_id, str) or not entry_id:
+                raise UpstreamError(
+                    "Benchling returned an entry without an id",
+                    details={"path": "/entries"},
+                )
+            if entry_id not in chosen:
                 chosen.append(entry_id)
         next_cursor = page["next_token"]
         if not next_cursor:

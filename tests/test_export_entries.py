@@ -453,6 +453,21 @@ async def test_select_entries_dedups_repeated_ids_and_catches_token_cycles(
         return next(pages)
 
     monkeypatch.setattr(runtime.service, "list_entries", fake_list_entries)
+    with pytest.raises(UpstreamError, match="entry without an id"):
+        await _run(runtime, tmp_path / "dedup_pages.json", folder="lib_abc123")
+    assert not (tmp_path / "dedup_pages.json").exists()
+
+    dedup_pages = iter(
+        [
+            {"items": [{"id": ENTRY_ID}], "next_token": "tok_a"},
+            {"items": [{"id": ENTRY_ID}, {"id": SECOND}], "next_token": None},
+        ]
+    )
+
+    async def fake_dedup(**kwargs):
+        return next(dedup_pages)
+
+    monkeypatch.setattr(runtime.service, "list_entries", fake_dedup)
     summary = await _run(runtime, tmp_path / "dedup_pages.json", folder="lib_abc123")
     assert summary["source"]["entry_ids"] == [ENTRY_ID, SECOND]
 
@@ -557,3 +572,140 @@ async def test_multi_column_names_renames_later_identity_column_when_entry_id_ab
     assert rows[0]["table_id"] == "strtbl_e"
     assert rows[0]["table_id__table"] == "v2"
     assert rows[0]["After"] == "v3"
+
+
+def _answer(runtime, match, change) -> None:
+    """Change the decoded 200 reply of requests whose path matches ``match``."""
+    original = runtime.service.api.request
+
+    async def wrapped(method, path, **kwargs):
+        payload = await original(method, path, **kwargs)
+        if match(path) and isinstance(payload, dict):
+            changed = change(dict(payload))
+            if changed is not None:
+                return changed
+        return payload
+
+    runtime.service.api.request = wrapped
+
+
+def _entry_body(payload: dict, change) -> dict:
+    if isinstance(payload.get("entry"), dict):
+        return {**payload, "entry": change(dict(payload["entry"]))}
+    return change(payload)
+
+
+async def test_malformed_entry_days_or_notes_is_upstream_error_and_writes_nothing(
+    runtime, fake, tmp_path
+) -> None:
+    base_request = runtime.service.api.request
+    changes = {
+        "days_null": lambda e: {**e, "days": None},
+        "days_str": lambda e: {**e, "days": "x"},
+        "day_not_object": lambda e: {**e, "days": [*e["days"], "junk"]},
+        "notes_null": lambda e: {**e, "days": [{**d, "notes": None} for d in e["days"]]},
+        "notes_str": lambda e: {**e, "days": [{**d, "notes": "x"} for d in e["days"]]},
+        "note_not_object": lambda e: {
+            **e,
+            "days": [{**d, "notes": [*d["notes"], "junk"]} for d in e["days"]],
+        },
+    }
+    for name, change in changes.items():
+        runtime.service.api.request = base_request
+        _install(fake)
+        _answer(
+            runtime,
+            lambda path: path.startswith("/entries/"),
+            lambda payload, change=change: _entry_body(payload, change),
+        )
+        path = tmp_path / f"{name}.json"
+        with pytest.raises(UpstreamError, match="unexpected entry structure"):
+            await _run(runtime, path, entries=[SECOND])
+        assert not path.exists()
+
+
+async def test_entry_without_days_or_notes_and_empty_days_stay_empty(
+    runtime, fake, tmp_path
+) -> None:
+    base_request = runtime.service.api.request
+    for name, change in {
+        "no_days": lambda e: {k: v for k, v in e.items() if k != "days"},
+        "no_notes": lambda e: {
+            **e,
+            "days": [{k: v for k, v in d.items() if k != "notes"} for d in e["days"]],
+        },
+        "empty_days": lambda e: {**e, "days": []},
+    }.items():
+        runtime.service.api.request = base_request
+        _install(fake)
+        _answer(
+            runtime,
+            lambda path: path.startswith("/entries/"),
+            lambda payload, change=change: _entry_body(payload, change),
+        )
+        summary = await _run(runtime, tmp_path / f"{name}.json", entries=[SECOND])
+        assert summary["table_count"] == 0
+
+
+async def test_listed_entry_without_an_id_is_upstream_error(runtime, fake, tmp_path) -> None:
+    base_request = runtime.service.api.request
+    for key, target, selection in (
+        ("entries", "/entries", {"folder": "lib_abc123"}),
+        ("items", "/entry/items", {"project": "src_abc123", "modified_after": "2026-01-01"}),
+    ):
+        runtime.service.api.request = base_request
+        _install(fake)
+
+        def drop_id(payload, key=key):
+            items = payload[key]
+            return {**payload, key: [*items, {k: v for k, v in items[0].items() if k != "id"}]}
+
+        _answer(runtime, lambda path, target=target: path == target, drop_id)
+        path = tmp_path / f"noid_{key}.json"
+        with pytest.raises(UpstreamError, match="entry without an id"):
+            await _run(runtime, path, **selection)
+        assert not path.exists()
+
+
+async def test_non_string_next_token_while_paging_tables_writes_nothing(
+    runtime, fake, tmp_path
+) -> None:
+    base_request = runtime.service.api.request
+    for bad in (0, False, 5, ["a"]):
+        runtime.service.api.request = base_request
+        _install(fake)
+        fake.parts_page_size = 1
+        _answer(
+            runtime,
+            lambda path: path.endswith("/parts/items"),
+            lambda payload, bad=bad: (
+                {**payload, "nextToken": bad} if payload.get("nextToken") else None
+            ),
+        )
+        path = tmp_path / "parts.json"
+        with pytest.raises(UpstreamError, match="pagination token that is not a string"):
+            await _run(runtime, path, entries=[ENTRY_ID, SECOND])
+        assert not path.exists()
+
+        runtime.service.api.request = base_request
+        _install(fake)
+        fake.parts = [part for part in fake.parts if part["id"] != "docpart_rt1"]
+        fake.results_page_size = 1
+        _answer(
+            runtime,
+            lambda path: path == "/result/items",
+            lambda payload, bad=bad: (
+                {**payload, "nextToken": bad} if payload.get("nextToken") else None
+            ),
+        )
+        path = tmp_path / "assay.json"
+        with pytest.raises(UpstreamError, match="pagination token that is not a string"):
+            await _run(runtime, path, entries=[ENTRY_ID])
+        assert not path.exists()
+
+    # The check is removed after the export, so the service's API is unchanged.
+    runtime.service.api.request = base_request
+    _install(fake)
+    summary = await _run(runtime, tmp_path / "after.json", entries=[ENTRY_ID, SECOND])
+    assert summary["row_count"] == 6
+    assert runtime.service.api.request == base_request
