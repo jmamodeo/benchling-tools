@@ -18,7 +18,7 @@ import typer
 from pydantic import WithJsonSchema
 from typer.core import TyperGroup
 
-from . import __version__, capacity, listing
+from . import __version__, capacity, insights, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
 from .commands import (
@@ -186,6 +186,12 @@ results_app = typer.Typer(help="Read result records and results-table rows.")
 blob_app = typer.Typer(help="Read blob or attachment metadata and download files.")
 container_app = typer.Typer(help="Read and search inventory containers.")
 container_schema_app = typer.Typer(help="List container schemas.")
+insights_app = typer.Typer(
+    help="Read Insights dashboards, their blocks, and custom warehouse views."
+)
+insights_dashboards_app = typer.Typer(help="List and read Insights SQL dashboards.")
+insights_blocks_app = typer.Typer(help="Read Insights SQL dashboard blocks.")
+insights_views_app = typer.Typer(help="List and read custom warehouse views.")
 changes_app = typer.Typer(help="Preview and explicitly apply safe changes.")
 mcp_app = typer.Typer(help="Run the local MCP server.")
 skill_app = typer.Typer(help="Locate and print the SKILL.md installed with this package.")
@@ -204,6 +210,10 @@ app.add_typer(results_app, name="results")
 app.add_typer(blob_app, name="blob")
 app.add_typer(container_app, name="container")
 container_app.add_typer(container_schema_app, name="schema")
+app.add_typer(insights_app, name="insights")
+insights_app.add_typer(insights_dashboards_app, name="dashboards")
+insights_app.add_typer(insights_blocks_app, name="blocks")
+insights_app.add_typer(insights_views_app, name="views")
 app.add_typer(changes_app, name="changes")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(skill_app, name="skill")
@@ -2031,6 +2041,86 @@ async def results_diff(
         pending=call.runtime.planner.entry_pending_results if include_pending else None,
         pending_created_after=pending_created_after,
     )
+
+
+@insights_dashboards_app.command("list")
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
+async def insights_dashboards_list(
+    call: Call,
+    name: str | None = typer.Option(
+        None, "--name", help="Exact dashboard name, case-insensitive, not a substring."
+    ),
+    creator: list[str] | None = typer.Option(
+        None, "--creator", help="Creator user ID; repeatable, max 100."
+    ),
+    limit: int = typer.Option(50, "--limit", min=1, max=100, help=_LIMIT_HELP),
+    cursor: str | None = typer.Option(None, "--cursor", help=_CURSOR_HELP),
+) -> Any:
+    """List one page of Insights SQL dashboards, without their blocks.
+
+    Reads are definitions only: no query is run. Use insights dashboards get to read a
+    dashboard's blocks and their SQL.
+    """
+    return await insights.list_dashboards(
+        call.runtime.api, name=name, creator=creator, limit=limit, cursor=cursor
+    )
+
+
+@insights_dashboards_app.command("get")
+@command(read_only=True)
+async def insights_dashboards_get(
+    call: Call,
+    dashboard_id: str = typer.Argument(
+        ..., help="SQL dashboard ID, from insights dashboards list."
+    ),
+) -> Any:
+    """Get one Insights SQL dashboard with every block and each block's SQL.
+
+    Blocks are ordered by their index. This returns definitions only; the SQL is not run
+    and no query results are returned.
+    """
+    return await insights.get_dashboard(call.runtime.api, dashboard_id)
+
+
+@insights_blocks_app.command("get")
+@command(read_only=True)
+async def insights_blocks_get(
+    call: Call,
+    block_id: str = typer.Argument(
+        ..., help="SQL dashboard block ID, from insights dashboards get."
+    ),
+) -> Any:
+    """Get one Insights SQL dashboard block and its SQL. The SQL is not run."""
+    return await insights.get_block(call.runtime.api, block_id)
+
+
+@insights_views_app.command("list")
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
+async def insights_views_list(
+    call: Call,
+    limit: int = typer.Option(50, "--limit", min=1, max=100, help=_LIMIT_HELP),
+    cursor: str | None = typer.Option(None, "--cursor", help=_CURSOR_HELP),
+) -> Any:
+    """List one page of custom warehouse views, without their SQL.
+
+    Each row includes exists_in_warehouse, which Benchling updates asynchronously and
+    which can be briefly out of date. Use insights views get to read a view's SQL.
+    """
+    return await insights.list_views(call.runtime.api, limit=limit, cursor=cursor)
+
+
+@insights_views_app.command("get")
+@command(read_only=True)
+async def insights_views_get(
+    call: Call,
+    view_id: str = typer.Argument(..., help="Custom warehouse view ID, from insights views list."),
+) -> Any:
+    """Get one custom warehouse view, its SQL, and whether it exists in the warehouse.
+
+    exists_in_warehouse is updated asynchronously, so it can be briefly out of date.
+    This returns the definition only; the SQL is not run.
+    """
+    return await insights.get_view(call.runtime.api, view_id)
 
 
 @app.command("export")

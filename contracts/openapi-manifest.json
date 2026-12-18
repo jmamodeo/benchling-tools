@@ -38,7 +38,13 @@
         "/result/items",
         "/result/{result_id}",
         "/result-schema/{result_schema_id}",
-        "/result-schema/{result_schema_id}/field-definitions/items"
+        "/result-schema/{result_schema_id}/field-definitions/items",
+        "/sql-dashboard/items",
+        "/sql-dashboard/{sql_dashboard_id}",
+        "/sql-dashboard/{sql_dashboard_id}/blocks/items",
+        "/sql-dashboard-block/{sql_dashboard_block_id}",
+        "/warehouse-custom-view/items",
+        "/warehouse-custom-view/{warehouse_custom_view_id}"
       ]
     },
     {
