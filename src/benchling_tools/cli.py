@@ -1395,9 +1395,7 @@ async def results_list(
     return page
 
 
-_MAX_PAGES_HELP = (
-    f"Most pages of 100 results to scan, from 1 to {MAX_PAGES_LIMIT} (default {DEFAULT_MAX_PAGES})."
-)
+_MAX_PAGES_HELP = f"Most pages of 100 results to scan per source, from 1 to {MAX_PAGES_LIMIT} (default {DEFAULT_MAX_PAGES})."
 
 
 @results_app.command("find")
@@ -1460,11 +1458,13 @@ async def results_find(
     entry_id, matched, and results. A pending result has no entry until a person
     accepts it, so pending results are listed under pending and each result has
     status (accepted or pending) and pending. Each result has id and v3_id (the V3
-    result_… id), entry_id, created_at, creator_id, project_id, and matched_fields,
-    the value of each --where field under its display name. Archived results are
+    result_… id, or its V2 UUID if a V2 pending result has no v3Id), entry_id,
+    created_at, creator_id, project_id, and matched_fields, the value of each
+    --where field under its display name. Archived results are
     skipped and counted in archived_skipped.
 
-    The scan reads at most --max-pages pages. When Benchling has more results after
+    The scan reads at most --max-pages pages per source. When Benchling has more
+    results after
     that, complete is false, truncated is true, next_token is set, and limit_note
     says the scan was cut short; continue with --cursor NEXT_TOKEN, raise
     --max-pages, or narrow the filters. An unknown --where field is a
