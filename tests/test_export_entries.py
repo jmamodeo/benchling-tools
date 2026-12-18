@@ -472,3 +472,88 @@ async def test_select_entries_dedups_repeated_ids_and_catches_token_cycles(
     with pytest.raises(UpstreamError, match="repeated pagination token"):
         await _run(runtime, tmp_path / "cycle.json", folder="lib_abc123")
     assert not (tmp_path / "cycle.json").exists()
+
+
+async def test_export_entries_rejects_bare_string_entries_and_reversed_dates(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    with pytest.raises(ValidationError):
+        await _run(runtime, tmp_path / "str.json", entries=ENTRY_ID)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await _run(
+            runtime,
+            tmp_path / "reversed.json",
+            project="src_proj1",
+            modified_after="2026-06-10",
+            modified_before="2026-06-01",
+        )
+
+
+async def test_select_entries_forwards_modified_before_limit_and_cursor(
+    runtime, fake, tmp_path, monkeypatch
+) -> None:
+    _install(fake)
+    calls: list[dict[str, object]] = []
+    pages = iter(
+        [
+            {"items": [{"id": ENTRY_ID}], "next_token": "tok_page_2"},
+            {"items": [{"id": SECOND}], "next_token": None},
+        ]
+    )
+
+    async def fake_list_entries(**kwargs):
+        calls.append(kwargs)
+        return next(pages)
+
+    monkeypatch.setattr(runtime.service, "list_entries", fake_list_entries)
+    out_path = tmp_path / "before_paged.json"
+    summary = await _run(
+        runtime,
+        out_path,
+        project="src_proj1",
+        modified_before="2026-06-15",
+    )
+    assert len(calls) == 2
+    assert calls[0]["modified_before"] == "2026-06-15"
+    assert calls[0]["cursor"] is None
+    assert calls[0]["limit"] == 100
+    assert calls[1]["modified_before"] == "2026-06-15"
+    assert calls[1]["cursor"] == "tok_page_2"
+    assert calls[1]["limit"] == 100
+    assert summary["format"] == "json"
+    assert summary["path"] == str(out_path)
+    assert summary["source"]["project_id"] == "src_proj1"
+    assert summary["source"]["modified_before"] == "2026-06-15"
+    assert summary["source"]["tables"][0]["entry_id"] == ENTRY_ID
+    assert summary["source"]["tables"][0]["row_count"] == 3
+    assert summary["source"]["tables"][0]["part_id"] == "docpart_rt1"
+    doc = json.loads(out_path.read_text(encoding="utf-8"))
+    assert doc["kind"] == "results-tables"
+    assert doc["source"]["entry_ids"] == [ENTRY_ID, SECOND]
+
+
+async def test_multi_column_names_renames_later_identity_column_when_entry_id_absent(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    tenth = "etr_list10"
+    fake.add_entry(tenth, "EXP-10", "Tenth note")
+    fake.add_rows_table(
+        "docpart_e",
+        "Plate E",
+        [{"name": "table_id"}, {"name": "After"}],
+        [[text_cell("v2"), text_cell("v3")]],
+        entry_id=tenth,
+    )
+    fake.other_entries[tenth]["parts"][-1]["apiId"] = "strtbl_e"
+    fake.entry_result_tables[tenth] = [_note("strtbl_e", "Plate E")]
+
+    out_path = tmp_path / "later_identity.json"
+    summary = await _run(runtime, out_path, entries=[tenth])
+    assert "table_id__table" in summary["columns"]
+    assert "After" in summary["columns"]
+    rows = _rows(out_path)
+    assert rows[0]["table_id"] == "strtbl_e"
+    assert rows[0]["table_id__table"] == "v2"
+    assert rows[0]["After"] == "v3"
