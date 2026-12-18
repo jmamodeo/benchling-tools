@@ -722,3 +722,104 @@ async def test_cursor_with_wrong_field_types_is_a_validation_error(runtime, fake
         cursor = base64.urlsafe_b64encode(json.dumps(state).encode()).decode()
         with pytest.raises(ValidationError):
             await find_results(runtime.service, schema=SCHEMA, cursor=cursor)
+
+
+async def test_where_edge_cases_equals_empty_repeated_case_and_non_strings(runtime, fake) -> None:
+    setup(fake)
+    fake.field_defs[SCHEMA].extend(
+        [
+            {"id": "sf_formula", "name": "Formula", "systemName": "formula"},
+            {"id": "sf_count", "name": "Count", "systemName": "count"},
+            {"id": "sf_flag", "name": "Flag", "systemName": "flag"},
+            {"id": "sf_meta", "name": "Meta", "systemName": "meta"},
+            {"id": "sf_note", "name": "Note", "systemName": "note"},
+        ]
+    )
+    rec = result("result_edge", "RUN-EQ", entry="etr_1")
+    rec["schemaFields"].extend(
+        [
+            field("sf_formula", text("a=b=c")),
+            field("sf_count", 42),
+            field("sf_flag", True),
+            field("sf_meta", {"k": "v"}),
+            field("sf_note", text("")),
+        ]
+    )
+    fake.results = [rec]
+
+    # Value containing '=', empty value, numeric/bool values, repeated matching --where
+    found = await find_results(
+        runtime.service,
+        schema=SCHEMA,
+        where=[
+            "Formula=a=b=c",
+            "Note=",
+            "Count=42",
+            "Flag=true",
+            "Processing run=RUN-EQ",
+            "Processing run=RUN-EQ",
+        ],
+    )
+    assert found["matched"] == 1
+
+    # Case sensitivity: exact case required
+    wrong_case = await find_results(runtime.service, schema=SCHEMA, where=["Processing run=run-eq"])
+    assert wrong_case["matched"] == 0
+
+    # Contradictory repeated --where on same field matches nothing
+    contradiction = await find_results(
+        runtime.service,
+        schema=SCHEMA,
+        where=["Processing run=RUN-EQ", "Processing run=OTHER"],
+    )
+    assert contradiction["matched"] == 0
+
+
+async def test_max_pages_one_exact_end_vs_truncated_and_empty_schema(runtime, fake) -> None:
+    setup(fake)
+    for bad_schema in ("", "   "):
+        with pytest.raises(ValidationError):
+            await find_results(runtime.service, schema=bad_schema)
+
+    # Malformed cursor fails before any HTTP request
+    before_reqs = len(fake.calls)
+    with pytest.raises(ValidationError):
+        await find_results(runtime.service, schema=SCHEMA, cursor="not-valid")
+    assert len(fake.calls) == before_reqs
+
+    # Exact end at max_pages=1 (1 result with page_size=1 -> no nextToken)
+    fake.results = [result("result_only", "RUN-1", entry="etr_1")]
+    fake.results_page_size = 1
+    exact = await find_results(runtime.service, schema=SCHEMA, max_pages=1)
+    assert exact["complete"] is True
+    assert exact["truncated"] is False
+    assert exact["next_token"] is None
+
+    # Truncated at max_pages=1 (2 results with page_size=1 -> nextToken set)
+    fake.results.append(result("result_second", "RUN-1", entry="etr_1"))
+    cut = await find_results(runtime.service, schema=SCHEMA, max_pages=1)
+    assert cut["complete"] is False
+    assert cut["truncated"] is True
+    assert cut["next_token"] is not None
+
+
+async def test_results_find_uncovered_branches_dedup_and_non_string_ids(runtime, fake) -> None:
+    from benchling_tools.results_find import _Fields, _named_values
+
+    assert _Fields.label({}) == ""
+    assert _named_values({"fields": {123: "skip", "ok": "yes"}}) == {"ok": ["yes"]}
+
+    setup(fake)
+    # V3 record with missing/non-string id still matches cleanly
+    no_id_v3 = result("result_tmp", "RUN-9", entry="etr_1")
+    no_id_v3["id"] = None
+    fake.results = [no_id_v3]
+
+    # V2 pending records: duplicate V2 id (no v3Id) and a record with non-string id
+    dup_v2 = v2_pending("v2-only-1", None, "RUN-9")
+    no_id_v2 = {**v2_pending("v2-none", None, "RUN-9"), "id": None}
+    fake.assay_results = [dup_v2, dict(dup_v2), no_id_v2]
+
+    out = await find_results(runtime.service, schema=SCHEMA, where=["Processing run=RUN-9"])
+    assert out["matched"] == 3
+    assert [item["id"] for item in out["pending"]] == ["v2-only-1", None]

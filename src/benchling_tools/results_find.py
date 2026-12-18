@@ -317,8 +317,7 @@ async def find_results(
         raise ValidationError("max_pages must be an integer")
     if not 1 <= max_pages <= MAX_PAGES_LIMIT:
         raise ValidationError(f"max_pages must be between 1 and {MAX_PAGES_LIMIT}")
-    if cursor is not None and (not isinstance(cursor, str) or not cursor):
-        raise ValidationError("cursor must be a non-empty string")
+    state = _cursor_state(cursor)
     if project is not None and (not isinstance(project, str) or not project.strip()):
         raise ValidationError("project must be a project ID")
     project_id = project.strip() if isinstance(project, str) else None
@@ -347,8 +346,6 @@ async def find_results(
         params["project.eq"] = project_id
     if creator_ids:
         params["creator.anyOf"] = ",".join(creator_ids)
-
-    state = _cursor_state(cursor)
     token: str | None = state.get("v3")
     v2_token: str | None = state.get("v2")
     v3_done = bool(state.get("v3_done"))
