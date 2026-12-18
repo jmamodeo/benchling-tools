@@ -397,3 +397,105 @@ async def test_time_range_compares_fractional_seconds_as_times(runtime, fake) ->
         created_before="2026-06-15T12:00:00.500Z",
     )
     assert page["filters"]["created_before"] == "2026-06-15T12:00:00.500000Z"
+
+
+async def test_audit_timezone_offsets_empty_export_and_max_events_boundaries(
+    runtime, fake, tmp_path
+) -> None:
+    from benchling_tools.errors import NotFoundError
+
+    load(fake)
+    # Non-UTC offset normalized to UTC and compared as equal instants
+    page = await audit.list_audit_log(
+        runtime.service,
+        actions=["CREATE", "CREATE"],
+        created_after="2026-06-15T07:00:00-05:00",
+        created_before="2026-06-15T12:00:00Z",
+    )
+    assert page["filters"]["action"] == ["CREATE"]
+    assert page["filters"]["created_after"] == "2026-06-15T12:00:00Z"
+    assert page["filters"]["created_before"] == "2026-06-15T12:00:00Z"
+
+    # Naive timestamp is rejected
+    with pytest.raises(ValidationError, match="time zone"):
+        await audit.list_audit_log(runtime.service, created_after="2026-06-15T12:00:00")
+
+    # Empty audit log exports valid CSV header and empty JSON events list
+    fake.audit_log = []
+    empty_csv = tmp_path / "empty.csv"
+    res_csv = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(empty_csv), file_format="csv"
+    )
+    assert res_csv["event_count"] == 0
+    assert len(empty_csv.read_text(encoding="utf-8").splitlines()) == 1
+
+    empty_json = tmp_path / "empty.json"
+    res_json = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(empty_json), file_format="json"
+    )
+    assert res_json["event_count"] == 0
+    assert json.loads(empty_json.read_text(encoding="utf-8"))["events"] == []
+
+    # max_events boundary: exact match succeeds, one fewer fails and writes nothing
+    load(fake)
+    exact_path = tmp_path / "exact.csv"
+    res_exact = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(exact_path), max_events=4
+    )
+    assert res_exact["event_count"] == 4
+    over_path = tmp_path / "over.csv"
+    with pytest.raises(ValidationError, match="max_events"):
+        await audit.export_history(
+            runtime.service, object_ref=ENTRY_ID, path=str(over_path), max_events=3
+        )
+    assert not over_path.exists()
+    for bad_cap in (0, 1_000_001):
+        with pytest.raises(ValidationError):
+            await audit.export_history(
+                runtime.service,
+                object_ref=ENTRY_ID,
+                path=str(tmp_path / "bad.csv"),
+                max_events=bad_cap,
+            )
+
+    # 404 and 429 handling
+    fake.fail("GET", "/audit-log/audit_missing", 404)
+    with pytest.raises(NotFoundError):
+        await audit.get_audit_log(runtime.service, "audit_missing")
+
+    before_429 = len(fake.calls)
+    fake.fail("GET", "/audit-log/items", 429)
+    retried = await audit.list_audit_log(runtime.service)
+    assert len(retried["items"]) == len(HISTORY)
+    assert len(fake.calls) >= before_429 + 2
+
+
+async def test_audit_uncovered_write_race_oserror_reraise_and_missing_id(
+    runtime, fake, tmp_path, monkeypatch
+) -> None:
+    # _reraise passes through non-403 AccessError unchanged
+    other_err = RuntimeError("other")
+    assert audit._reraise(other_err) is other_err
+
+    # _write FileExistsError race and OSError handling
+    target = tmp_path / "race.csv"
+    target.write_text("existing", encoding="utf-8")
+    with pytest.raises(ValidationError, match="overwrite"):
+        audit._write(target, b"new", overwrite=False)
+
+    def _boom_link(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.link", _boom_link)
+    with pytest.raises(ValidationError, match="Could not write audit export file"):
+        audit._write(tmp_path / "oserr.csv", b"data", overwrite=False)
+    monkeypatch.undo()
+
+    # export_history handles records with missing/non-string auditLogId
+    load(fake)
+    fake.audit_log.append({**HISTORY[0], "id": None})
+    out_path = tmp_path / "no_id.json"
+    res = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(out_path), file_format="json"
+    )
+    assert res["event_count"] == 5

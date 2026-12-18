@@ -38,7 +38,9 @@
         "/result/items",
         "/result/{result_id}",
         "/result-schema/{result_schema_id}",
-        "/result-schema/{result_schema_id}/field-definitions/items"
+        "/result-schema/{result_schema_id}/field-definitions/items",
+        "/audit-log/items",
+        "/audit-log/{audit_log_id}"
       ]
     },
     {
