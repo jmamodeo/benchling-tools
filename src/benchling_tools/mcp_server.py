@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import inspect
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, get_args
 
@@ -12,6 +13,7 @@ from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
 from pydantic.fields import FieldInfo
 
+from . import __version__
 from .errors import BenchlingAgentError, UpstreamError, ValidationError
 from .models import Envelope
 from .redact import redact
@@ -128,3 +130,25 @@ def run_mcp_server() -> None:
     except (RuntimeError, BaseExceptionGroup) as exc:
         if not _closed_event_loop(exc):
             raise
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Console-script entry point.
+
+    With no arguments, serve MCP on stdio. ``--help`` and ``--version`` print to
+    stdout and exit without serving; any other argument is a usage error on stderr.
+    """
+    parser = argparse.ArgumentParser(
+        prog="benchling-tools",
+        description=(
+            "Start the benchling-tools MCP server on stdio. "
+            "MCP clients launch it with no arguments."
+        ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    parser.parse_args(argv)
+    run_mcp_server()

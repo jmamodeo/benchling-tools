@@ -69,7 +69,7 @@ These are tool names and arguments, not commands. Discovery and the `skill://ben
 | `doctor` | `{}` | Configuration, authentication and read-only API connectivity. |
 | `entry_list` | `{"project":"src_example","limit":1}` | Visibility of a specific project; use an ID you know is correct. |
 
-If configuration is incomplete, `auth_status` and `doctor` name the missing variables. Correct them privately. A token rejection calls for checking the tenant, installed app and current credentials. An empty page from `doctor` does not prove project access. A 403 or 404 on a known object can mean the app is not a collaborator on its project.
+If configuration is incomplete, `auth_status` and `doctor` name the missing variables. Correct them privately. A token rejection calls for checking the tenant, installed app and current credentials. `doctor` reads one page of entries to check that the V3 and V2 entry routes accept the app. An empty page from `entry_list` means the token worked, but it does not prove the app was added to a particular project; check one with `entry_list` filtered by that project, as in the table above. A 403 or 404 on a known object can mean the app is not a collaborator on its project.
 
 ## Local state
 

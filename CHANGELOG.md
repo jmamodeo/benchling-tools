@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- `benchling-tools --help` and `benchling-tools --version` print usage or the package version and exit, and any other argument is a usage error, instead of silently starting the stdio server. With no arguments, the command still serves MCP on stdio.
+- The setup guide no longer says that `doctor` returns an empty page; it explains that an empty `entry_list` page does not prove access to a particular project.
 - Insights reads reject missing IDs and unexpected block pagination. Result searches validate cursors, avoid repeated pending results and reject malformed result pages. Audit history rejects malformed pagination and compares timestamp bounds including fractional seconds.
 - Multi-entry exports preserve colliding column names and refuse to write incomplete files from malformed pages. Numeric limits for Insights, result searches and audit tools reject booleans and floats.
 
