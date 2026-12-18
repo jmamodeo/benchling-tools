@@ -93,6 +93,17 @@ def _page_params(limit: object, cursor: object) -> dict[str, Any]:
     return params
 
 
+def _object(payload: dict[str, Any], path: str) -> dict[str, Any]:
+    """A single-object reply must carry an id; otherwise it is not the object asked for."""
+    identifier = payload.get("id")
+    if not isinstance(identifier, str) or not identifier:
+        raise UpstreamError(
+            "Benchling returned an object without an id",
+            details={"path": path, "keys": sorted(payload)},
+        )
+    return payload
+
+
 async def _one_page(
     api: BenchlingAPI, path: str, params: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], str | None]:
@@ -156,9 +167,16 @@ async def get_dashboard(api: BenchlingAPI, dashboard_id: object) -> dict[str, An
     """Get one Insights SQL dashboard and every block, with each block's SQL."""
     identifier = _id(dashboard_id, "dashboard_id")
     path = f"/sql-dashboard/{quote(identifier, safe='')}"
-    dashboard = await api.request("GET", path)
+    dashboard = _object(await api.request("GET", path), path)
     blocks_path = f"{path}/blocks/items"
     payload = await api.request("GET", blocks_path)
+    if payload.get("nextToken") not in (None, ""):
+        # The route is documented as unpaginated. If Benchling ever pages it, do not
+        # present a partial list of blocks as the whole dashboard.
+        raise UpstreamError(
+            "Benchling paged the dashboard blocks, which this command reads as one list",
+            details={"path": blocks_path},
+        )
     blocks = _ordered_blocks(_items(payload, path=blocks_path))
     return {
         **_dashboard_summary(dashboard),
@@ -170,7 +188,8 @@ async def get_dashboard(api: BenchlingAPI, dashboard_id: object) -> dict[str, An
 async def get_block(api: BenchlingAPI, block_id: object) -> dict[str, Any]:
     """Get one Insights SQL dashboard block and its SQL."""
     identifier = _id(block_id, "block_id")
-    block = await api.request("GET", f"/sql-dashboard-block/{quote(identifier, safe='')}")
+    block_path = f"/sql-dashboard-block/{quote(identifier, safe='')}"
+    block = _object(await api.request("GET", block_path), block_path)
     return _block(block)
 
 
@@ -198,5 +217,6 @@ async def list_views(
 async def get_view(api: BenchlingAPI, view_id: object) -> dict[str, Any]:
     """Get one custom warehouse view, its SQL, and whether it exists in the warehouse."""
     identifier = _id(view_id, "view_id")
-    view = await api.request("GET", f"/warehouse-custom-view/{quote(identifier, safe='')}")
+    view_path = f"/warehouse-custom-view/{quote(identifier, safe='')}"
+    view = _object(await api.request("GET", view_path), view_path)
     return {**_view_summary(view), "view_query": view.get("viewQuery")}

@@ -349,3 +349,39 @@ async def test_mcp_tools_match_cli(benchling_env, fake, routes, monkeypatch):
                 assert result.structuredContent == envelope
     finally:
         await pool.close()
+
+
+async def test_get_rejects_object_reply_without_id(insights_runtime, routes):
+    routes.responses["/api/v3/sql-dashboard/sqldash_1"] = (200, {})
+    with pytest.raises(UpstreamError, match="without an id"):
+        await insights.get_dashboard(insights_runtime.api, "sqldash_1")
+    routes.responses["/api/v3/sql-dashboard-block/sqlblk_a"] = (200, {"name": "no id"})
+    with pytest.raises(UpstreamError, match="without an id"):
+        await insights.get_block(insights_runtime.api, "sqlblk_a")
+    routes.responses["/api/v3/warehouse-custom-view/whview_1"] = (200, {"id": ""})
+    with pytest.raises(UpstreamError, match="without an id"):
+        await insights.get_view(insights_runtime.api, "whview_1")
+
+
+async def test_get_dashboard_refuses_paged_blocks(insights_runtime, routes):
+    routes.responses["/api/v3/sql-dashboard/sqldash_1/blocks/items"] = (
+        200,
+        {"items": BLOCKS, "nextToken": "more"},
+    )
+    with pytest.raises(UpstreamError, match="paged the dashboard blocks"):
+        await insights.get_dashboard(insights_runtime.api, "sqldash_1")
+    routes.responses["/api/v3/sql-dashboard/sqldash_1/blocks/items"] = (
+        200,
+        {"items": [], "nextToken": ""},
+    )
+    result = await insights.get_dashboard(insights_runtime.api, "sqldash_1")
+    assert result["block_count"] == 0
+
+
+async def test_get_dashboard_reports_denied_blocks(insights_runtime, routes):
+    routes.responses["/api/v3/sql-dashboard/sqldash_1/blocks/items"] = (
+        403,
+        {"error": {"message": "denied"}},
+    )
+    with pytest.raises(AccessError):
+        await insights.get_dashboard(insights_runtime.api, "sqldash_1")
