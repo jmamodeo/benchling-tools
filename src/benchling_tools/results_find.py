@@ -377,7 +377,7 @@ async def find_results(
         page = await service._result_page(params, cursor=token)
         pages_read += 1
         records = page["items"]
-        if not isinstance(records, list):
+        if page.get("items_missing") or not isinstance(records, list):
             raise UpstreamError(
                 "Benchling returned an unexpected result list response",
                 details={"path": "/result/items"},

@@ -2410,10 +2410,15 @@ class BenchlingService:
         if cursor:
             params = {**params, "nextToken": cursor}
         payload = await self.api.request("GET", "/result/items", params=params)
-        return {
+        page: dict[str, Any] = {
             "items": payload.get("items", []),
             "next_token": payload.get("nextToken") or None,
         }
+        # A 200 reply with no `items` key is not an empty page. Callers that must
+        # not treat it as one can check this flag; the default stays an empty list.
+        if "items" not in payload:
+            page["items_missing"] = True
+        return page
 
     async def list_all_results(
         self,

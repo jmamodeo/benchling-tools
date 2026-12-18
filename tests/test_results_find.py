@@ -696,6 +696,32 @@ async def test_continued_scan_does_not_repeat_pending_result_from_v3(runtime, fa
     assert pending == ["result_p1"]
 
 
+async def test_v3_list_missing_items_is_upstream_error(runtime, fake) -> None:
+    setup(fake)
+    original = runtime.service.api.request
+
+    async def missing(method, path, **kwargs):
+        payload = await original(method, path, **kwargs)
+        if path == "/result/items" and isinstance(payload, dict):
+            payload = dict(payload)
+            payload.pop("items", None)
+        return payload
+
+    runtime.service.api.request = missing
+    with pytest.raises(UpstreamError, match="unexpected result list"):
+        await find_results(runtime.service, schema=SCHEMA)
+
+
+async def test_v3_list_with_empty_items_is_a_complete_empty_scan(runtime, fake) -> None:
+    setup(fake)
+    fake.results = []
+    fake.assay_results = []
+    found = await find_results(runtime.service, schema=SCHEMA)
+    assert found["scanned"] == 0
+    assert found["matched"] == 0
+    assert found["complete"] is True
+
+
 async def test_v3_list_that_is_not_a_list_is_upstream_error(runtime, fake, monkeypatch) -> None:
     setup(fake)
     for bad in ("nope", None, {"id": "result_a"}):
