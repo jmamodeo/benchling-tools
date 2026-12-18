@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import stat
 from datetime import UTC, date, datetime, time
@@ -1269,3 +1270,64 @@ def test_warehouse_query_exact_limit_timeout_columns_json_values_and_rollback(
             )
     assert store.environments_path.read_bytes() == original_bytes
     assert warehouse_keychain().get("dev") == WH_PASS
+
+
+def _mcp_outcome(reply: Any) -> tuple[bool, Any]:
+    if reply.structuredContent is None:
+        return False, None
+    body = reply.structuredContent
+    if not body["ok"]:
+        return False, None
+    return True, (body["data"]["limit"], body["data"]["timeout_seconds"])
+
+
+@pytest.mark.parametrize(
+    ("option", "cli_text", "mcp_value", "accepted"),
+    [
+        ("limit", "2", 2, True),
+        ("limit", "1_0", "1_0", True),
+        ("limit", "+2", "+2", True),
+        ("limit", "٢", "٢", True),
+        ("limit", "true", True, False),
+        ("limit", "2.0", 2.0, False),
+        ("limit", "2.0", "2.0", False),
+        ("timeout", "5", 5, True),
+        ("timeout", "true", True, False),
+        ("timeout", "5.0", 5.0, False),
+        ("timeout", "5.0", "5.0", False),
+    ],
+)
+async def test_mcp_limit_and_timeout_accept_what_the_cli_accepts(
+    monkeypatch, option: str, cli_text: str, mcp_value: object, accepted: bool
+) -> None:
+    configure_env("sandbox", "https://your-tenant.benchling.com", "client", SANDBOX_SECRET)
+    EnvironmentConfigStore().set_warehouse(
+        "sandbox", WarehouseConfig(host=WH_HOST, username=WH_USER)
+    )
+    warehouse_keychain().set("sandbox", WH_PASS)
+    cursor = FakeCursor(description=[("id",)], rows=[("etr_1",)])
+    _, connector = _make_connector(FakeConnection(cursor))
+    monkeypatch.setattr(
+        "benchling_tools.warehouse._load_psycopg",
+        lambda: type("Psycopg", (), {"connect": staticmethod(connector)})(),
+    )
+    # The CLI starts its own event loop, so it runs outside this test's loop.
+    cli_reply = await asyncio.to_thread(
+        CliRunner().invoke,
+        cli.app,
+        ["warehouse", "query", "--sql", "SELECT 1", f"--{option}", cli_text, "--env", "sandbox"],
+    )
+    cli_body = json.loads(cli_reply.stdout)
+    cli_outcome = (
+        (True, (cli_body["data"]["limit"], cli_body["data"]["timeout_seconds"]))
+        if cli_body["ok"]
+        else (False, None)
+    )
+    async with Client(build_mcp_server(RuntimePool())._mcp_server) as client:
+        mcp_outcome = _mcp_outcome(
+            await client.call_tool(
+                "warehouse_query", {"env": "sandbox", "sql": "SELECT 1", option: mcp_value}
+            )
+        )
+    assert cli_outcome[0] is accepted
+    assert mcp_outcome == cli_outcome

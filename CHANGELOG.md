@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format is based on
 - Added read-only warehouse SQL querying via `benchling-tools warehouse query` and the matching read-only MCP tool `warehouse_query`, supporting `json` and `csv` output, a single `SELECT` or `WITH` statement check, read-only PostgreSQL sessions and transactions, mandatory TLS (`sslmode=verify-ca` or `verify-full`), row limits (default 100, max 10,000), and statement timeouts (default 30s, max 300s). Added the optional `warehouse` dependency extra (`psycopg[binary]`).
 - Fixed the warehouse SQL check so a `--` comment ends at a carriage return, as it does in PostgreSQL; before, text after a bare carriage return inside a comment could hide a second statement from the check. Warehouse connections now also pass `gssencmode=disable`, so GSSAPI encryption cannot be used in place of certificate-verified TLS.
 - Fixed warehouse JSON row key disambiguation so a repeated column name (for example `id`, `id_2`, `id`) never collides with and overwrites an existing suffixed column.
+- Fixed the MCP tool `warehouse_query` so `limit` and `timeout` accept and reject the same values as `--limit` and `--timeout`. Before, the tool read JSON `true` as 1 and `5.0` or `"5.0"` as 5, which the CLI rejects, and it refused strings such as `"1_0"` that the CLI accepts.
 
 ### Removed
 

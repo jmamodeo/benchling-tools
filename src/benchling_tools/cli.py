@@ -21,7 +21,16 @@ from typer.core import TyperGroup
 from . import __version__, capacity, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
-from .commands import CLI_ONLY_ATTR, TOOL_ATTR, Call, Command, McpParam, declare, surface_text
+from .commands import (
+    CLI_ONLY_ATTR,
+    TOOL_ATTR,
+    Call,
+    Command,
+    McpParam,
+    declare,
+    mcp_integer,
+    surface_text,
+)
 from .credentials import build_environment, collect_status, login, login_fix_values, logout
 from .environment import (
     ENV_NAME,
@@ -2576,7 +2585,14 @@ def warehouse_auth_logout(
 
 
 @warehouse_app.command("query")
-@command(read_only=True, cli_only=("sql_file",))
+@command(
+    read_only=True,
+    cli_only=("sql_file",),
+    mcp_params={
+        "limit": mcp_integer("Maximum number of rows to return."),
+        "timeout": mcp_integer("Statement timeout in seconds."),
+    },
+)
 async def warehouse_query(
     call: Call,
     sql: str | None = typer.Option(
