@@ -36,7 +36,6 @@ Stop and do not improvise when:
 - no environment is saved yet
 - the person has not accepted a specific plan id, and the next step would write to Benchling
 - the task needs the Benchling website and you have no browser signed in to that tenant, or the person has not asked you to act in it
-- the toolkit cannot do what was asked: follow "When the toolkit cannot do it" below
 
 ## Safety defaults
 
@@ -360,31 +359,6 @@ Use the toolkit for every read, write, export and check. Use a browser only to s
 
 In the browser, never sign, archive, delete, share or send for review. Never edit templates, schemas or settings, and never accept results in an entry you were not asked to work in.
 
-## When the toolkit cannot do it
-
-This rule is mandatory. When the person asks for something this toolkit cannot do, ALWAYS:
-
-1. Explain the limitation in plain words: what they asked for, what the toolkit does today, and why it stops (a missing command, an unsupported part type, a Benchling API limit, or a bug).
-2. Ask whether they want it logged as a bug or a feature request on the open-source repository, jmamodeo/benchling-tools. Do not file anything yet.
-3. Only after an explicit yes, build the issue with `benchling-tools issue draft` or the MCP tool `issue_draft`. Give it:
-   - `kind`: `bug` (label `bug`) or `feature` (label `enhancement`)
-   - `summary`: a one-line title
-   - `attempted_action`, `expected`, and `actual`: what they tried and what happened
-   - `interface` (`cli` or `mcp`) and `command_or_tool`; the toolkit version is filled in
-   - `description`: a detailed description of the limitation and its impact
-   - `proposed_solution`: a concrete way the toolkit could do it
-   - `citations`: at least one official Benchling docs page (docs.benchling.com, help.benchling.com, or the API reference under benchling.com/api/) with the quoted line that proves the solution is possible, for example the endpoint or behaviour it relies on. Read the page before you quote it. If no Benchling doc supports a solution, say so and do not invent one.
-4. Show the person the full title and body. File it only when they confirm that draft. The draft returns `new_issue_url`, a prefilled GitHub new-issue link they can open. `--file` runs `gh issue create`; use it only after that confirmation.
-
-Never put tenant names or URLs, entry or record IDs from a private tenant, display IDs, secrets, tokens, or personal data in an issue. Use placeholders such as `your-tenant.benchling.com` and `etr_XXXX`. The draft is refused when a field looks like any of these.
-
-```console
-benchling-tools issue draft --spec issue.json
-benchling-tools issue draft --spec issue.json --file
-```
-
-`issue.json` holds the fields above. `--cite-url` and `--cite-quote` can be repeated instead of `citations`, and every other field has a flag; run `benchling-tools issue draft --help` for the list. The MCP tool `issue_draft` takes the same fields as those flags (`attempted`, `solution`, and matching `cite_url` and `cite_quote` lists), is draft-only, and never files.
-
 ## Reading this skill from an install
 
 `uv tool install benchling-tools` (or `uvx benchling-tools`) installs this file as `share/benchling-tools/SKILL.md` under the tool environment's prefix. These commands find it, or the repository copy in a source checkout, and never contact Benchling. `skill path` prints the absolute path and `skill show` prints the Markdown. If the file is missing, they print a `not_found` envelope:
@@ -405,7 +379,7 @@ The MCP tools are the CLI commands, one to one, generated from the same declarat
 - The tool name is the command path joined with `_`, with `-` also turned into `_`: `entry bulk-get` is `entry_bulk_get`, `changes apply` is `changes_apply`.
 - Each argument or option is an argument with the parameter name from `--help`: `--part-offset` is `part_offset`, `--confirm-env` is `confirm_env`, and `--env` is `env`.
 - Defaults, limits, and help text are the CLI's. Each tool description ends with its write class: reads only, writes a local file or plan, or writes to Benchling.
-- `auth login`, `auth logout`, `auth protect`, `auth unprotect`, `skill path`, `skill show`, and `mcp serve` have no tool. Options that only make sense in a terminal have no argument: `changes plan --spec` and `--spec-json` (the tool's `spec` is the JSON object itself) and `issue draft --spec` and `--file`.
+- `auth login`, `auth logout`, `auth protect`, `auth unprotect`, `skill path`, `skill show`, and `mcp serve` have no tool. Options that only make sense in a terminal have no argument: `changes plan --spec` and `--spec-json` (the tool's `spec` is the JSON object itself).
 
 Reads, `export`, and `changes_plan` work when the server was started as:
 
@@ -421,4 +395,4 @@ benchling-tools mcp serve --allow-writes ENV
 
 Do not add `--allow-writes` unless the person asked to allow writes for that environment. `export` takes `kind`, `output`, `format`, and optional `part_id`, `entry`, and `schema_id`. It returns the same summary as the CLI and writes a local file only. `changes_export` takes `plan_id`, `output`, and optional `force`, and writes a self-contained portable plan bundle locally. `changes_apply` for entry creation returns the new entry ID and `web_url`; for results uploads it returns `web_url` and `next_step`: relay it to the user so they can accept pending results. `changes_plan` takes `env`, an optional `entry`, `family` (`entry`, `document`, `table`, `fields`, `results`, or `containers`), and `spec` (a JSON object with the same shapes as the `--spec` file, including table-specific result `batches`). Omit `entry` for entry and container plans. `changes_status` accepts a plan ID or portable plan file/bundle, plus `wait` and `timeout` to poll result tasks, and does not need `--allow-writes`. `results_pending` takes one of `entry`, `plan_id`, `result_ids`, or `schema_id` with `created_after`; `results_pending` and `results_verify` accept an applied result plan ID or portable plan file/bundle, read pushed results back including pending ones, and do not need `--allow-writes`.
 
-Tools for this workflow: `auth_status`, `doctor`, `entry_list`, `schema_list`, `schema_find`, `entry_resolve`, `entry_inspect`, `entry_get`, `entry_bulk_get`, `folder_get`, `users_list`, `users_get`, `template_get`, `template_list`, `entry_fields_get`, `section_get`, `part_get`, `table_get`, `schema_get`, `container_get`, `container_find`, `container_schema_list`, `results_list`, `results_get`, `blob_get`, `blob_download`, `results_tables`, `results_capacity`, `results_rows`, `results_pending`, `results_verify`, `results_diff`, `export`, `changes_plan`, `changes_apply`, `changes_export`, `changes_status`, `issue_draft`. `auth_status` and `issue_draft` take no environment.
+Tools for this workflow: `auth_status`, `doctor`, `entry_list`, `schema_list`, `schema_find`, `entry_resolve`, `entry_inspect`, `entry_get`, `entry_bulk_get`, `folder_get`, `users_list`, `users_get`, `template_get`, `template_list`, `entry_fields_get`, `section_get`, `part_get`, `table_get`, `schema_get`, `container_get`, `container_find`, `container_schema_list`, `results_list`, `results_get`, `blob_get`, `blob_download`, `results_tables`, `results_capacity`, `results_rows`, `results_pending`, `results_verify`, `results_diff`, `export`, `changes_plan`, `changes_apply`, `changes_export`, `changes_status`. Only `auth_status` takes no environment.

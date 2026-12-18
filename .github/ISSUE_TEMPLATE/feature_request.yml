@@ -7,7 +7,6 @@ body:
     attributes:
       value: |
         **Do not include secrets, real tenant URLs, real entry or record IDs, or personal data.** Use placeholders such as `your-tenant.benchling.com` and `etr_XXXX`.
-        Agents can build this with `benchling-tools issue draft` or the MCP tool `issue_draft`, which check the fields below.
   - type: textarea
     id: attempted
     attributes:

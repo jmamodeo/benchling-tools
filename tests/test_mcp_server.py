@@ -94,7 +94,6 @@ async def test_tools_are_annotated_by_whether_they_can_write(client) -> None:
         "changes_plan",
         "changes_apply",
         "changes_export",
-        "issue_draft",
     } == set(tools)
     for name in READ_TOOLS:
         assert tools[name].annotations.readOnlyHint is True, name
@@ -110,8 +109,7 @@ async def test_tools_are_annotated_by_whether_they_can_write(client) -> None:
     schema = tools["doctor"].outputSchema
     assert schema["properties"]["schema_version"]["const"] == "1.0"
     assert "ok" in schema["required"]
-    assert tools["issue_draft"].annotations.readOnlyHint is True
-    for name in set(tools) - {"auth_status", "issue_draft"}:
+    for name in set(tools) - {"auth_status"}:
         assert "env" in tools[name].inputSchema["required"], name
 
 
@@ -1501,7 +1499,6 @@ async def test_every_cli_command_is_one_tool_named_after_its_path(client) -> Non
     assert tools == READ_TOOLS | {
         "blob_download",
         "export",
-        "issue_draft",
         "changes_plan",
         "changes_apply",
         "changes_export",
@@ -1604,7 +1601,7 @@ async def test_every_tool_description_ends_with_its_write_class(client) -> None:
     from benchling_tools.mcp_server import WRITE_CLASS_NOTES
 
     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    expected = {name: "read" for name in READ_TOOLS | {"issue_draft"}}
+    expected = {name: "read" for name in READ_TOOLS}
     expected.update(
         blob_download="local",
         export="local",

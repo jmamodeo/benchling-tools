@@ -58,7 +58,7 @@ uv run python scripts/sandbox_exercise.py \
 
 ## Issues
 
-Use the bug or feature form. Both ask what you tried, the expected and actual behaviour, the version and command or MCP tool, a description, a proposed solution, and at least one Benchling documentation link (docs.benchling.com, help.benchling.com, or the API reference) with the quoted line that shows the solution is possible. `benchling-tools issue draft` builds the same body and refuses drafts that look like they hold tenant data or secrets.
+Use the bug or feature form. Both ask what you tried, the expected and actual behaviour, the version and command or MCP tool, a description, a proposed solution, and at least one Benchling documentation link (docs.benchling.com, help.benchling.com, or the API reference) with the quoted line that shows the solution is possible.
 
 ## Pull requests
 
