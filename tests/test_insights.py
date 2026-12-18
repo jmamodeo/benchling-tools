@@ -407,3 +407,42 @@ async def test_insights_reads_use_get_and_preserve_view_metadata(insights_runtim
         "client_side": [],
     }
     assert view["modified_at"] == "2026-02-02T03:04:05Z"
+
+
+def _limit_outcome(reply_body: dict[str, Any] | None) -> tuple[bool, Any]:
+    if reply_body is None or not reply_body["ok"]:
+        return False, None
+    return True, len(reply_body["data"]["items"])
+
+
+@pytest.mark.parametrize("command", ["dashboards", "views"])
+@pytest.mark.parametrize(
+    ("cli_text", "mcp_value"),
+    [
+        ("2", 2),
+        ("1_0", "1_0"),
+        ("+2", "+2"),
+        ("true", True),
+        ("2.0", 2.0),
+        ("2.0", "2.0"),
+        ("0", 0),
+        ("101", 101),
+    ],
+)
+async def test_mcp_limit_accepts_what_the_cli_accepts(
+    insights_runtime, routes, monkeypatch, command: str, cli_text: str, mcp_value: object
+) -> None:
+    monkeypatch.setattr(cli, "Runtime", lambda environment: insights_runtime)
+    pool = RuntimePool(runtimes={"sandbox": insights_runtime})
+    # The CLI starts its own event loop, so it runs outside this test's loop.
+    printed = await asyncio.to_thread(
+        CliRunner().invoke,
+        cli.app,
+        ["insights", command, "list", "--limit", cli_text, "--env", "sandbox"],
+    )
+    async with Client(build_mcp_server(pool)._mcp_server) as client:
+        reply = await client.call_tool(
+            f"insights_{command}_list", {"env": "sandbox", "limit": mcp_value}
+        )
+    cli_outcome = _limit_outcome(json.loads(printed.stdout))
+    assert _limit_outcome(reply.structuredContent) == cli_outcome

@@ -21,7 +21,16 @@ from typer.core import TyperGroup
 from . import __version__, capacity, insights, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
-from .commands import CLI_ONLY_ATTR, TOOL_ATTR, Call, Command, McpParam, declare, surface_text
+from .commands import (
+    CLI_ONLY_ATTR,
+    TOOL_ATTR,
+    Call,
+    Command,
+    McpParam,
+    declare,
+    mcp_integer,
+    surface_text,
+)
 from .credentials import build_environment, collect_status, login, login_fix_values, logout
 from .environment import (
     ENV_NAME,
@@ -1946,7 +1955,7 @@ async def results_diff(
 
 
 @insights_dashboards_app.command("list")
-@command(read_only=True)
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
 async def insights_dashboards_list(
     call: Call,
     name: str | None = typer.Option(
@@ -1997,7 +2006,7 @@ async def insights_blocks_get(
 
 
 @insights_views_app.command("list")
-@command(read_only=True)
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
 async def insights_views_list(
     call: Call,
     limit: int = typer.Option(50, "--limit", min=1, max=100, help=_LIMIT_HELP),
