@@ -823,3 +823,124 @@ async def test_results_find_uncovered_branches_dedup_and_non_string_ids(runtime,
     out = await find_results(runtime.service, schema=SCHEMA, where=["Processing run=RUN-9"])
     assert out["matched"] == 3
     assert [item["id"] for item in out["pending"]] == ["v2-only-1", None]
+
+
+async def test_results_find_sorts_by_created_at_populates_item_fields_and_counts_archived(
+    runtime, fake
+) -> None:
+    setup(fake)
+    fake.results = [
+        result(
+            "result_late",
+            "RUN-7",
+            entry=ENTRY_ID,
+            created="2026-11-19T00:05:00Z",
+            creator={"id": "ent_u1"},
+            projectId="src_p1",
+        ),
+        result(
+            "result_early",
+            "RUN-7",
+            entry=ENTRY_ID,
+            created="2026-11-19T00:01:00Z",
+            creator={"id": "ent_u2"},
+            project={"id": "src_p2"},
+        ),
+        result("result_arch1", "RUN-7", archived=True, created="2026-11-19T00:02:00Z"),
+        result("result_arch2", "RUN-7", archived=True, created="2026-11-19T00:03:00Z"),
+    ]
+    out = await find_results(runtime.service, schema=SCHEMA, where=["Processing run=RUN-7"])
+    assert out["archived_skipped"] == 2
+    assert ids(out["entries"][0]["results"]) == ["result_early", "result_late"]
+    first = out["entries"][0]["results"][0]
+    second = out["entries"][0]["results"][1]
+    assert first["v3_id"] == "result_early"
+    assert first["created_at"] == "2026-11-19T00:01:00Z"
+    assert first["creator_id"] == "ent_u2"
+    assert first["project_id"] == "src_p2"
+    assert second["creator_id"] == "ent_u1"
+    assert second["project_id"] == "src_p1"
+
+
+async def test_results_find_v2_pending_paging_cursor_resume_and_counts(runtime, fake) -> None:
+    setup(fake)
+    fake.results = [result("result_acc", "RUN-7", entry=ENTRY_ID)]
+    # First record is already accepted in V3 (same v3Id), second does not match, third & fourth are pending matches
+    fake.assay_results = [
+        v2_pending("v2-dup", "result_acc", "RUN-7"),
+        v2_pending("v2-miss", None, "RUN-OTHER"),
+        v2_pending("v2-p1", None, "RUN-7"),
+        v2_pending("v2-p2", None, "RUN-7"),
+    ]
+    fake.assay_result_page_size = 2
+
+    page1 = await find_results(
+        runtime.service,
+        schema=SCHEMA,
+        where=["Processing run=RUN-7"],
+        max_pages=1,
+    )
+    # max_pages=1 scans 1 v3 page + 1 v2 page, leaving page 2 of v2 pending
+    assert page1["v2_pending_scanned"] == 2
+    assert page1["complete"] is False
+    assert page1["next_token"] is not None
+
+    page2 = await find_results(
+        runtime.service,
+        schema=SCHEMA,
+        where=["Processing run=RUN-7"],
+        cursor=page1["next_token"],
+        max_pages=2,
+    )
+    assert page2["v2_pending_scanned"] == 2
+    assert page2["complete"] is True
+    assert ids(page2["pending"]) == ["v2-p1", "v2-p2"]
+
+
+async def test_results_find_max_pages_limit_cursor_padding_schema_kind_and_schema_values(
+    runtime, fake, monkeypatch
+) -> None:
+    import base64
+
+    from benchling_tools.results_find import MAX_PAGES_LIMIT, _cursor_state, _schema_values
+
+    setup(fake)
+    fake.results = []
+    # Exact upper bound MAX_PAGES_LIMIT is accepted
+    res = await find_results(runtime.service, schema=SCHEMA, max_pages=MAX_PAGES_LIMIT)
+    assert res["max_pages"] == MAX_PAGES_LIMIT
+
+    # Cursor whose unpadded base64 length % 4 == 3 exercises -len % 4 == 1 padding
+    raw_bytes = json.dumps(
+        {"kind": "results_find", "v3": "a", "v3_done": False, "v2_done": True}
+    ).encode()
+    while len(raw_bytes) % 3 != 2:
+        raw_bytes += b" "
+    token = base64.urlsafe_b64encode(raw_bytes).decode().rstrip("=")
+    assert len(token) % 4 == 3
+    decoded = _cursor_state(token)
+    assert decoded["v3"] == "a"
+    assert decoded["v2_done"] is True
+
+    # _schema_values skips non-dict and non-matching items without breaking
+    vals = _schema_values(
+        {
+            "schemaFields": [
+                "not-a-dict",
+                {"fieldDefinition": {}, "value": "skip"},
+                {"fieldDefinition": {"id": "target"}, "value": "found"},
+            ]
+        }
+    )
+    assert vals == {"target": ["found"]}
+
+    # Schema lookup by name passes kind="result"
+    seen_kinds: list[object] = []
+
+    async def spy_find(ref: str, *, kind: str | None = None):
+        seen_kinds.append(kind)
+        return {"schema": {"id": SCHEMA, "name": ref}}
+
+    monkeypatch.setattr(runtime.service, "find_schema", spy_find)
+    await find_results(runtime.service, schema="Assay Result Schema")
+    assert seen_kinds == ["result"]
