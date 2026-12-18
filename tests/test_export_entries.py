@@ -377,3 +377,98 @@ async def test_renamed_identity_column_does_not_merge_with_a_real_suffix_column(
     assert rows["strtbl_d"]["entry_id__table"] == "own value"
     assert rows["strtbl_d"]["entry_id__table_"] is None
     assert rows["strtbl_b"]["entry_id"] == SECOND
+
+
+async def test_duplicate_entries_and_empty_tables_and_nested_values(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    # Duplicate entry IDs (by ID and display ID) are deduplicated
+    empty_entry = "etr_empty1"
+    fake.add_entry(empty_entry, "EXP-EMPTY", "No tables")
+    fake.entry_result_tables[empty_entry] = []
+
+    zero_rows_entry = "etr_zero1"
+    fake.add_entry(zero_rows_entry, "EXP-ZERO", "Zero-row table")
+    fake.add_rows_table(
+        "docpart_zero",
+        "Empty Plate",
+        [{"name": "Score"}, {"name": "Tags"}],
+        [],
+        entry_id=zero_rows_entry,
+    )
+    fake.other_entries[zero_rows_entry]["parts"][-1]["apiId"] = "strtbl_zero"
+    fake.entry_result_tables[zero_rows_entry] = [_note("strtbl_zero", "Empty Plate")]
+
+    nested_entry = "etr_nest1"
+    fake.add_entry(nested_entry, "EXP-NEST", "Nested values")
+    fake.add_rows_table(
+        "docpart_nest",
+        "Nested Plate",
+        [{"name": "Score"}, {"name": "Tags"}],
+        [[{"inputValue": {"value": None}}, {"inputValue": {"value": ["a", "b"]}}]],
+        entry_id=nested_entry,
+    )
+    fake.other_entries[nested_entry]["parts"][-1]["apiId"] = "strtbl_nest"
+    fake.entry_result_tables[nested_entry] = [_note("strtbl_nest", "Nested Plate")]
+
+    json_path = tmp_path / "dedup.json"
+    summary = await _run(
+        runtime,
+        json_path,
+        entries=[ENTRY_ID, ENTRY_ID, empty_entry, zero_rows_entry, nested_entry],
+    )
+    assert summary["entry_count"] == 4
+    assert summary["source"]["entry_ids"] == [ENTRY_ID, empty_entry, zero_rows_entry, nested_entry]
+    rows = _rows(json_path)
+    nested_row = [r for r in rows if r["entry_id"] == nested_entry][0]
+    assert nested_row["Score"] is None
+    assert nested_row["Tags"] == ["a", "b"]
+
+    csv_path = tmp_path / "dedup.csv"
+    await _run(
+        runtime,
+        csv_path,
+        file_format="csv",
+        entries=[zero_rows_entry, nested_entry],
+    )
+    csv_rows = list(csv.reader(csv_path.read_text(encoding="utf-8").splitlines()))
+    assert csv_rows[0] == ["entry_id", "table_name", "table_id", "Score", "Tags"]
+    assert csv_rows[1][:4] == [nested_entry, "Nested Plate", "strtbl_nest", ""]
+    assert json.loads(csv_rows[1][4]) == ["a", "b"]
+
+
+async def test_select_entries_dedups_repeated_ids_and_catches_token_cycles(
+    runtime, fake, tmp_path, monkeypatch
+) -> None:
+    _install(fake)
+    pages = iter(
+        [
+            {"items": [{"id": ENTRY_ID}, {"id": None}], "next_token": "tok_a"},
+            {"items": [{"id": ENTRY_ID}, {"id": SECOND}], "next_token": None},
+        ]
+    )
+
+    async def fake_list_entries(**kwargs):
+        return next(pages)
+
+    monkeypatch.setattr(runtime.service, "list_entries", fake_list_entries)
+    summary = await _run(runtime, tmp_path / "dedup_pages.json", folder="lib_abc123")
+    assert summary["source"]["entry_ids"] == [ENTRY_ID, SECOND]
+
+    # Alternating token cycle (tok_a -> tok_b -> tok_a) must raise UpstreamError
+    cycle_pages = iter(
+        [
+            {"items": [{"id": ENTRY_ID}], "next_token": "tok_a"},
+            {"items": [{"id": SECOND}], "next_token": "tok_b"},
+            {"items": [{"id": ENTRY_ID}], "next_token": "tok_a"},
+        ]
+    )
+
+    async def fake_cycle(**kwargs):
+        return next(cycle_pages)
+
+    monkeypatch.setattr(runtime.service, "list_entries", fake_cycle)
+    with pytest.raises(UpstreamError, match="repeated pagination token"):
+        await _run(runtime, tmp_path / "cycle.json", folder="lib_abc123")
+    assert not (tmp_path / "cycle.json").exists()

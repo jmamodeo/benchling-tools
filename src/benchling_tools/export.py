@@ -690,12 +690,13 @@ def _multi_column_names(tables: list[list[str]]) -> list[dict[str, str]]:
     lengthened while any table has a real column of that name, so the renamed
     column never merges with a genuine column.
     """
-    taken = set(_ROW_IDENTITY)
+    table_cols: set[str] = set()
     for table_columns in tables:
-        taken.update(table_columns)
+        table_cols.update(table_columns)
+    taken = set(_ROW_IDENTITY) | table_cols
     renames: dict[str, str] = {}
     for identity in _ROW_IDENTITY:
-        if identity not in taken:
+        if identity not in table_cols:
             continue
         candidate = f"{identity}__table"
         while candidate in taken:
@@ -884,6 +885,7 @@ async def _select_entries(service: BenchlingService, selection: dict[str, Any]) 
         return chosen
     chosen = []
     cursor: str | None = None
+    seen_cursors: set[str] = set()
     while True:
         page = await service.list_entries(
             folder=selection["folder"],
@@ -897,6 +899,13 @@ async def _select_entries(service: BenchlingService, selection: dict[str, Any]) 
             entry_id = item.get("id")
             if isinstance(entry_id, str) and entry_id and entry_id not in chosen:
                 chosen.append(entry_id)
-        cursor = page["next_token"]
-        if not cursor:
+        next_cursor = page["next_token"]
+        if not next_cursor:
             return chosen
+        if next_cursor in seen_cursors:
+            raise UpstreamError(
+                "Benchling returned a repeated pagination token",
+                details={"path": "/entries"},
+            )
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
