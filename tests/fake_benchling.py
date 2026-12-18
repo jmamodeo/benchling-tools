@@ -381,6 +381,8 @@ class FakeBenchling:
         self.created_entries: dict[str, dict[str, Any]] = {}
         # Further synthetic entries, each with its own V3 parts (see add_entry).
         self.other_entries: dict[str, dict[str, Any]] = {}
+        # V2 results-table notes per entry id, for multi-entry reads.
+        self.entry_result_tables: dict[str, list[dict[str, Any]]] = {}
         self.parts: list[dict[str, Any]] = [
             {"id": "docpart_sec1", "__typename": "DocumentPartSection", "title": "Methods"},
             text_part(
@@ -1977,6 +1979,17 @@ class FakeBenchling:
         created = self.created_entries.get(entry_id)
         if created is not None:
             return 200, {"entry": deepcopy(created)}
+        if entry_id in self.entry_result_tables:
+            notes = deepcopy(self.entry_result_tables[entry_id])
+            return 200, {
+                "entry": {
+                    "id": entry_id,
+                    "folderId": "lib_abc123",
+                    "modifiedAt": "2026-01-01T00:00:00Z",
+                    "days": [{"notes": notes}],
+                    "webURL": entry_web_url(entry_id),
+                }
+            }
         result_tables = [
             {
                 "type": "results_table",

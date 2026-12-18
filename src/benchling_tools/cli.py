@@ -46,7 +46,7 @@ from .errors import (
     UsageError,
     ValidationError,
 )
-from .export import export_dataset
+from .export import export_dataset, export_entries, multi_entry_requested
 from .keychain import Keychain, bind_login_fix
 from .models import Envelope, PlanFamily
 from .redact import redact_text
@@ -2160,6 +2160,46 @@ async def export_data(
     schema_id: str | None = typer.Option(
         None, "--schema", help="Result schema ID (assaysch_…). Assay results only."
     ),
+    entries: list[str] | None = typer.Option(
+        None,
+        "--entries",
+        help=(
+            "Entry ID (etr_…), display ID, or URL; repeat for several. With "
+            "--kind results-table, exports every results table of these entries into one file."
+        ),
+    ),
+    folder: str | None = typer.Option(
+        None,
+        "--folder",
+        help=(
+            "Folder ID (lib_…). Exports the results tables of every entry in the folder. "
+            "May be narrowed with --modified-after and --modified-before."
+        ),
+    ),
+    project: str | None = typer.Option(
+        None,
+        "--project",
+        help=(
+            "Project ID (src_…). Needs --modified-after, --modified-before, or both. "
+            "Exports the results tables of the project's entries modified in that range."
+        ),
+    ),
+    modified_after: str | None = typer.Option(
+        None,
+        "--modified-after",
+        help=(
+            "Inclusive lower bound on entry modified time, as for entry list. "
+            "A bare YYYY-MM-DD is the start of that UTC day."
+        ),
+    ),
+    modified_before: str | None = typer.Option(
+        None,
+        "--modified-before",
+        help=(
+            "Inclusive upper bound on entry modified time, as for entry list. "
+            "A bare YYYY-MM-DD is the end of that UTC day."
+        ),
+    ),
 ) -> Any:
     """Write a table, results table, or assay results to a local file and return a summary.
 
@@ -2167,7 +2207,31 @@ async def export_data(
     and SHA-256 checksum, not the rows. Link and entity values are written as
     ids. An unset assay field is empty. An existing file is kept unless
     --overwrite is set. Benchling is only read.
+
+    Several entries: with --kind results-table, pick entries with --entries
+    (repeatable), --folder, or --project plus --modified-after and/or
+    --modified-before. Every results table of those entries goes into one file,
+    and each row starts with entry_id, table_name, and table_id. Tables with
+    different columns share one column list; a column a table lacks is empty.
+    The summary adds entry_count and table_count, and source lists the entries
+    and tables. Do not combine these with --part, --entry, or --schema.
     """
+    if multi_entry_requested(entries, folder, project, modified_after, modified_before):
+        return await export_entries(
+            call.runtime.service,
+            kind=kind,
+            path=output,
+            file_format=format,
+            overwrite=overwrite,
+            part_id=part_id,
+            entry=entry,
+            schema_id=schema_id,
+            entries=entries,
+            folder=folder,
+            project=project,
+            modified_after=modified_after,
+            modified_before=modified_before,
+        )
     return await export_dataset(
         call.runtime.service,
         kind=kind,

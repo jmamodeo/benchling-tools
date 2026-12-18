@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import listing
+from .api import strict_pagination_tokens
 from .errors import NotFoundError, UpstreamError, ValidationError
 from .redact import redact_text
 from .services import (
@@ -676,3 +677,251 @@ def _write(path: Path, payload: bytes, *, overwrite: bool) -> None:
         ) from exc
     finally:
         temporary.unlink(missing_ok=True)
+
+
+_MULTI_KIND = "results-tables"
+_ROW_IDENTITY = ("entry_id", "table_name", "table_id")
+
+
+def _multi_column_names(tables: list[list[str]]) -> list[dict[str, str]]:
+    """Map each table's column names to output names that do not hide another column.
+
+    A table column named entry_id, table_name, or table_id would overwrite the
+    leading identity column, so it gets a ``__table`` suffix. The suffixed name is
+    lengthened while any table has a real column of that name, so the renamed
+    column never merges with a genuine column.
+    """
+    table_cols: set[str] = set()
+    for table_columns in tables:
+        table_cols.update(table_columns)
+    taken = set(_ROW_IDENTITY) | table_cols
+    renames: dict[str, str] = {}
+    for identity in _ROW_IDENTITY:
+        if identity not in table_cols:
+            continue
+        candidate = f"{identity}__table"
+        while candidate in taken:
+            candidate += "_"
+        renames[identity] = candidate
+        taken.add(candidate)
+    return [
+        {column: renames.get(column, column) for column in table_columns}
+        for table_columns in tables
+    ]
+
+
+async def export_entries(
+    service: BenchlingService,
+    *,
+    kind: object,
+    path: object,
+    file_format: object,
+    overwrite: object = False,
+    part_id: object = None,
+    entry: object = None,
+    schema_id: object = None,
+    entries: object = None,
+    folder: object = None,
+    project: object = None,
+    modified_after: object = None,
+    modified_before: object = None,
+) -> dict[str, Any]:
+    """Export the results tables of several entries into one local JSON or CSV file.
+
+    Entries are picked by a list (entries), by folder, or by project with a
+    modified-date range (modified_after and/or modified_before). Every row
+    carries entry_id, table_name, and table_id. Each table is read the way
+    export --kind results-table reads a strtbl_ id with --entry. Benchling is
+    only read.
+    """
+    selected = _kind(kind)
+    if selected != "results-table":
+        raise ValidationError(
+            "exporting several entries needs --kind results-table",
+            details={"kind": selected},
+        )
+    if part_id is not None or entry is not None or schema_id is not None:
+        raise ValidationError(
+            "--part, --entry, and --schema do not combine with --entries, --folder, or --project"
+        )
+    selected_format = _format(file_format)
+    replace = _overwrite(overwrite)
+    selection = _selection(
+        entries, folder, project, modified_after=modified_after, modified_before=modified_before
+    )
+    destination = _destination(path, overwrite=replace)
+    # The shared pager reads a falsey nextToken such as 0 as the end of the list.
+    # Ask it to reject a token that is not a string, only for this export's task,
+    # so a malformed token cannot write an incomplete export and a concurrent
+    # call on the same client keeps the older pager behavior.
+    token = strict_pagination_tokens.set(True)
+    try:
+        chosen = await _select_entries(service, selection)
+        tables: list[dict[str, Any]] = []
+        loaded: list[tuple[str, str | None, str, list[str], list[dict[str, Any]]]] = []
+        for entry_id in chosen:
+            listed = await service.list_result_tables(entry_id, strict_structure=True)
+            for note in listed["items"]:
+                table_id = str(note["table_id"])
+                columns, rows, source = await _load_listed_table(
+                    service, "results-table", table_id, entry_id
+                )
+                name = note.get("name") if isinstance(note.get("name"), str) else None
+                if not name:
+                    name = source.get("name") if isinstance(source.get("name"), str) else None
+                loaded.append((entry_id, name, table_id, columns, rows))
+                summary: dict[str, Any] = {
+                    "entry_id": entry_id,
+                    "table_id": table_id,
+                    "table_name": name,
+                    "row_count": len(rows),
+                    "part_id": source.get("part_id"),
+                }
+                if source.get("export_via") == "assay_results":
+                    summary["export_via"] = "assay_results"
+                tables.append(summary)
+        columns = list(_ROW_IDENTITY)
+        names = _multi_column_names([table_columns for _, _, _, table_columns, _ in loaded])
+        for renamed in names:
+            for target in renamed.values():
+                if target not in columns:
+                    columns.append(target)
+        rows_out: list[dict[str, Any]] = []
+        for (entry_id, name, table_id, table_columns, rows), renamed in zip(
+            loaded, names, strict=True
+        ):
+            for row in rows:
+                merged = dict.fromkeys(columns)
+                merged.update({"entry_id": entry_id, "table_name": name, "table_id": table_id})
+                for column in table_columns:
+                    merged[renamed[column]] = row.get(column)
+                rows_out.append(merged)
+        source_out: dict[str, Any] = {
+            "selection": selection["mode"],
+            **selection["filters"],
+            "entry_ids": chosen,
+            "tables": tables,
+        }
+        payload = _render(_MULTI_KIND, columns, rows_out, source_out, file_format=selected_format)
+        _write(destination, payload, overwrite=replace)
+        return {
+            "kind": _MULTI_KIND,
+            "format": selected_format,
+            "path": str(destination),
+            "row_count": len(rows_out),
+            "columns": columns,
+            "checksum": hashlib.sha256(payload).hexdigest(),
+            "checksum_algorithm": "sha256",
+            "source": source_out,
+            "entry_count": len(chosen),
+            "table_count": len(tables),
+        }
+    finally:
+        strict_pagination_tokens.reset(token)
+
+
+def multi_entry_requested(*values: object) -> bool:
+    """True when any several-entry selector was given."""
+    return any(value is not None and value != [] for value in values)
+
+
+def _selection(
+    entries: object,
+    folder: object,
+    project: object,
+    *,
+    modified_after: object,
+    modified_before: object,
+) -> dict[str, Any]:
+    refs = _entry_refs(entries)
+    folder_id = _optional(folder, "folder")
+    project_id = _optional(project, "project")
+    after = _optional(modified_after, "modified_after")
+    before = _optional(modified_before, "modified_before")
+    modes = [refs is not None, folder_id is not None, project_id is not None]
+    if sum(modes) != 1:
+        raise ValidationError(
+            "Pick entries one way: --entries, --folder, or --project with a modified-date range"
+        )
+    if refs is not None:
+        if after is not None or before is not None:
+            raise ValidationError(
+                "--modified-after and --modified-before do not apply to --entries"
+            )
+        return {"mode": "entries", "refs": refs, "filters": {}}
+    if project_id is not None and after is None and before is None:
+        raise ValidationError("--project needs --modified-after, --modified-before, or both")
+    # Reuse the entry-list date rules: a bare date is a UTC day, and the range is checked.
+    listing._modified_range(after, before)
+    filters: dict[str, Any] = {}
+    if folder_id is not None:
+        filters["folder_id"] = folder_id
+    if project_id is not None:
+        filters["project_id"] = project_id
+    if after is not None:
+        filters["modified_after"] = after
+    if before is not None:
+        filters["modified_before"] = before
+    return {
+        "mode": "folder" if folder_id is not None else "project",
+        "folder": folder_id,
+        "project": project_id,
+        "after": after,
+        "before": before,
+        "filters": filters,
+    }
+
+
+def _entry_refs(value: object) -> list[str] | None:
+    if value is None:
+        return None
+    if isinstance(value, str) or not isinstance(value, list | tuple):
+        raise ValidationError("entries must be a list of entry references")
+    refs: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValidationError("each entry must be a non-empty string")
+        refs.append(item.strip())
+    return refs or None
+
+
+async def _select_entries(service: BenchlingService, selection: dict[str, Any]) -> list[str]:
+    if selection["mode"] == "entries":
+        chosen: list[str] = []
+        for ref in selection["refs"]:
+            resolved = await service.resolve_entry(ref)
+            entry_id = str(resolved["entry_id"])
+            if entry_id not in chosen:
+                chosen.append(entry_id)
+        return chosen
+    chosen = []
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    while True:
+        page = await service.list_entries(
+            folder=selection["folder"],
+            project=selection["project"],
+            modified_after=selection["after"],
+            modified_before=selection["before"],
+            limit=listing.LIST_LIMIT_MAX,
+            cursor=cursor,
+        )
+        for item in page["items"]:
+            entry_id = item.get("id")
+            if not isinstance(entry_id, str) or not entry_id:
+                raise UpstreamError(
+                    "Benchling returned an entry without an id",
+                    details={"path": "/entries"},
+                )
+            if entry_id not in chosen:
+                chosen.append(entry_id)
+        next_cursor = page["next_token"]
+        if not next_cursor:
+            return chosen
+        if next_cursor in seen_cursors:
+            raise UpstreamError(
+                "Benchling returned a repeated pagination token",
+                details={"path": "/entries"},
+            )
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
