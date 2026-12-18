@@ -1,0 +1,382 @@
+"""Audit-log reads and local history export against the fake API. All ids are synthetic."""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+from typing import Any
+
+import pytest
+from fake_benchling import ENTRY_ID
+from typer.testing import CliRunner
+
+from benchling_tools import audit, cli
+from benchling_tools.errors import AccessError, NotFoundError, ValidationError
+
+RESULT_ID = "result_synthetic1"
+
+
+def record(n: int, **overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "__typename": "AuditLog",
+        "id": f"audit_{n:03d}",
+        "createdAt": f"2026-06-{10 + n:02d}T12:00:00Z",
+        "action": "Updated field",
+        "eventDescription": f"Changed field {n}",
+        "userName": "Example User",
+        "userHandle": "example",
+        "userId": "ent_user1",
+        "delegateUser": None,
+        "clientName": "Benchling",
+        "clientId": None,
+        "item": "Example entry",
+        "itemId": ENTRY_ID,
+        "itemType": "Entry",
+        "itemDeveloperId": "EXP-1",
+        "oldValue": "a",
+        "newValue": "b",
+        "reasonCode": None,
+        "reasonComment": None,
+        "electronicallySigned": "No",
+        "transactionId": f"txn_{n}",
+        "ipAddress": "192.0.2.1",
+        "parentItem1": None,
+        "parentItem1Type": None,
+    }
+    base.update(overrides)
+    return base
+
+
+HISTORY = [
+    record(1, action="Created", oldValue=None),
+    record(2),
+    record(
+        3, userId="ent_user2", userHandle="other", userName="Other User", clientName="Example App"
+    ),
+    record(4, itemId=RESULT_ID, itemType="Result", item="Example result"),
+    record(5, action="Archived", reasonCode="cleanup"),
+]
+
+
+def load(fake) -> None:
+    fake.audit_log = [dict(r) for r in HISTORY]
+
+
+def run(args: list[str]) -> tuple[int, dict[str, Any]]:
+    result = CliRunner().invoke(cli.app, args, env={"NO_COLOR": "1", "TERM": "dumb"})
+    return result.exit_code, json.loads(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.stdout))
+
+
+async def test_list_sends_server_side_filters(runtime, fake) -> None:
+    load(fake)
+    page = await audit.list_audit_log(
+        runtime.service,
+        objects=[ENTRY_ID],
+        actions=["Created", "Archived"],
+        users=["ent_user1"],
+        reason_codes=["cleanup"],
+        created_after="2026-06-01",
+        created_before="2026-06-30",
+        sort="created-desc",
+        limit=10,
+    )
+    assert fake.calls[-1].params == {
+        "pageSize": "10",
+        "sort": "createdAt:desc",
+        "action.anyOf": "Created,Archived",
+        "userId.anyOf": "ent_user1",
+        "reasonCode.anyOf": "cleanup",
+        "createdAt.gte": "2026-06-01T00:00:00Z",
+        "createdAt.lte": "2026-06-30T23:59:59Z",
+        "objectId.anyOf": ENTRY_ID,
+    }
+    assert [r["audit_log_id"] for r in page["items"]] == ["audit_005"]
+    assert page["next_token"] is None
+    assert page["objects"][0]["object_id"] == ENTRY_ID
+    assert page["filters"]["sort"] == "createdAt:desc"
+
+
+async def test_list_pages_with_cursor_and_summarizes(runtime, fake) -> None:
+    load(fake)
+    first = await audit.list_audit_log(runtime.service, objects=[ENTRY_ID], limit=2)
+    assert [r["audit_log_id"] for r in first["items"]] == ["audit_001", "audit_002"]
+    assert first["next_token"] == "2"
+    second = await audit.list_audit_log(
+        runtime.service, objects=[ENTRY_ID], limit=2, cursor=first["next_token"]
+    )
+    assert [r["audit_log_id"] for r in second["items"]] == ["audit_003", "audit_005"]
+    assert second["next_token"] is None
+    row = first["items"][0]
+    assert row["action"] == "Created"
+    assert row["user_handle"] == "example"
+    assert row["client_name"] == "Benchling"
+    assert "__typename" not in row
+
+
+async def test_list_without_object_reads_what_the_app_may_see(runtime, fake) -> None:
+    load(fake)
+    page = await audit.list_audit_log(runtime.service)
+    assert "objectId.anyOf" not in fake.calls[-1].params
+    assert len(page["items"]) == 5
+    summary = page["summary"]
+    assert summary["events"] == 5
+    assert summary["first_event_at"] == "2026-06-11T12:00:00Z"
+    assert summary["last_event_at"] == "2026-06-15T12:00:00Z"
+    assert [u["user_id"] for u in summary["users"]] == ["ent_user1", "ent_user2"]
+    assert summary["clients"] == [
+        {"value": "Benchling", "count": 4},
+        {"value": "Example App", "count": 1},
+    ]
+
+
+async def test_entry_display_id_is_resolved(runtime, fake) -> None:
+    load(fake)
+    page = await audit.list_audit_log(runtime.service, objects=["EXP-1"])
+    assert page["objects"] == [
+        {"input": "EXP-1", "object_id": ENTRY_ID, "resolved_by": "entry", "display_id": "EXP-1"}
+    ]
+    assert fake.calls[-1].params["objectId.anyOf"] == ENTRY_ID
+
+
+async def test_result_id_is_sent_as_given(runtime, fake) -> None:
+    load(fake)
+    page = await audit.list_audit_log(runtime.service, objects=[RESULT_ID])
+    assert page["objects"][0]["resolved_by"] == "as_given"
+    assert [r["audit_log_id"] for r in page["items"]] == ["audit_004"]
+
+
+async def test_duplicate_objects_are_sent_once(runtime, fake) -> None:
+    load(fake)
+    page = await audit.list_audit_log(runtime.service, objects=[ENTRY_ID, "EXP-1", RESULT_ID])
+    assert [o["object_id"] for o in page["objects"]] == [ENTRY_ID, RESULT_ID]
+    assert fake.calls[-1].params["objectId.anyOf"] == f"{ENTRY_ID},{RESULT_ID}"
+
+
+async def test_get_one_record(runtime, fake) -> None:
+    load(fake)
+    got = await audit.get_audit_log(runtime.service, "audit_003")
+    assert got["user_name"] == "Other User"
+    assert got["client_name"] == "Example App"
+    with pytest.raises(NotFoundError):
+        await audit.get_audit_log(runtime.service, "audit_missing")
+    with pytest.raises(ValidationError):
+        await audit.get_audit_log(runtime.service, "bad/id")
+
+
+async def test_access_denied_explains_possible_permission_need(runtime, fake) -> None:
+    load(fake)
+    fake.fail("GET", "/audit-log/items", 403)
+    with pytest.raises(AccessError) as caught:
+        await audit.list_audit_log(runtime.service, objects=[ENTRY_ID])
+    assert "admin access" in caught.value.message
+
+
+async def test_bad_filters_are_rejected_before_any_request(runtime, fake) -> None:
+    load(fake)
+    before = len(fake.calls)
+    for kwargs in (
+        {"objects": [f"etr_{n}" for n in range(11)]},
+        {"objects": ["not an id!"]},
+        {"objects": ["a,b"]},
+        {"users": ["example"]},
+        {"sort": "name"},
+        {"created_after": "2026-06-15T12:00:00"},
+        {"created_after": "2026-06-20", "created_before": "2026-06-10"},
+        {"created_after": "yesterday"},
+        {"limit": 0},
+        {"cursor": ""},
+        {"actions": ""},
+    ):
+        with pytest.raises(ValidationError):
+            await audit.list_audit_log(runtime.service, **kwargs)
+    assert not [c for c in fake.calls[before:] if "audit-log" in c.path]
+
+
+async def test_export_writes_csv_history_and_summary(runtime, fake, tmp_path) -> None:
+    load(fake)
+    output = tmp_path / "history.csv"
+    result = await audit.export_history(
+        runtime.service, object_ref="EXP-1", path=str(output), file_format="csv"
+    )
+    assert result["event_count"] == 4
+    assert result["source"]["object"]["object_id"] == ENTRY_ID
+    assert result["summary"]["events"] == 4
+    rows = list(csv.DictReader(output.open(encoding="utf-8")))
+    assert [r["audit_log_id"] for r in rows] == [
+        "audit_001",
+        "audit_002",
+        "audit_003",
+        "audit_005",
+    ]
+    assert list(rows[0]) == audit.COLUMN_NAMES
+    assert rows[0]["old_value"] == ""
+    assert not [c for c in fake.calls if c.method != "GET" and c.path != "/oauth/token"]
+
+
+async def test_export_json_keeps_summary_in_file(runtime, fake, tmp_path) -> None:
+    load(fake)
+    output = tmp_path / "history.json"
+    result = await audit.export_history(
+        runtime.service,
+        object_ref=RESULT_ID,
+        path=str(output),
+        file_format="json",
+        sort="created-desc",
+    )
+    document = json.loads(output.read_text(encoding="utf-8"))
+    assert document["kind"] == "audit-history"
+    assert [e["audit_log_id"] for e in document["events"]] == ["audit_004"]
+    assert document["summary"] == result["summary"]
+    assert result["checksum_algorithm"] == "sha256"
+
+
+async def test_export_refuses_overwrite_and_bad_options(runtime, fake, tmp_path) -> None:
+    load(fake)
+    output = tmp_path / "history.csv"
+    output.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        await audit.export_history(runtime.service, object_ref=ENTRY_ID, path=str(output))
+    assert output.read_text(encoding="utf-8") == "keep"
+    await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(output), overwrite=True
+    )
+    assert output.read_text(encoding="utf-8").startswith("created_at,")
+    for kwargs in (
+        {"file_format": "pdf"},
+        {"overwrite": "yes"},
+        {"max_events": 0},
+        {"object_ref": [ENTRY_ID, RESULT_ID]},
+        {"object_ref": []},
+        {"path": str(tmp_path / "missing" / "x.csv")},
+        {"path": ""},
+    ):
+        args = {"object_ref": ENTRY_ID, "path": str(tmp_path / "other.csv"), **kwargs}
+        with pytest.raises(ValidationError):
+            await audit.export_history(runtime.service, **args)
+    assert not (tmp_path / "other.csv").exists()
+    assert not list(tmp_path.glob(".*partial"))
+
+
+async def test_export_over_max_events_writes_nothing(runtime, fake, tmp_path) -> None:
+    load(fake)
+    output = tmp_path / "history.csv"
+    with pytest.raises(ValidationError) as caught:
+        await audit.export_history(
+            runtime.service, object_ref=ENTRY_ID, path=str(output), max_events=2
+        )
+    assert caught.value.details == {"max_events": 2}
+    assert not output.exists()
+
+
+async def test_export_pages_through_every_page(runtime, fake, tmp_path) -> None:
+    fake.audit_log = [
+        record(n % 20, id=f"audit_{n:04d}", createdAt=f"2026-06-11T12:{n // 60:02d}:{n % 60:02d}Z")
+        for n in range(250)
+    ]
+    output = tmp_path / "history.csv"
+    result = await audit.export_history(runtime.service, object_ref=ENTRY_ID, path=str(output))
+    assert result["event_count"] == 250
+    pages = [c for c in fake.calls if c.path.endswith("/audit-log/items")]
+    assert len(pages) == 3
+
+
+def test_cli_commands(benchling_env, fake, monkeypatch, tmp_path) -> None:
+    load(fake)
+    from conftest import runtime_for
+
+    monkeypatch.setattr(cli.CliCall, "_open", lambda self: runtime_for(fake))
+    code, payload = run(["audit", "list", "--object", ENTRY_ID, "--env", "sandbox"])
+    assert code == 0 and payload["ok"] is True
+    assert len(payload["data"]["items"]) == 4
+    code, payload = run(["audit", "get", "audit_002", "--env", "sandbox"])
+    assert code == 0 and payload["data"]["audit_log_id"] == "audit_002"
+    output = tmp_path / "h.csv"
+    code, payload = run(
+        ["audit", "export", "--object", ENTRY_ID, "--output", str(output), "--env", "sandbox"]
+    )
+    assert code == 0 and payload["data"]["event_count"] == 4
+    assert output.exists()
+    code, payload = run(["audit", "list", "--sort", "name", "--env", "sandbox"])
+    assert code != 0 and payload["error"]["code"] == "validation_error"
+
+
+async def test_more_invalid_inputs(runtime, fake) -> None:
+    load(fake)
+    for objects in ([""], [3], ["a,b"]):  # a comma reaches resolve_object directly
+        with pytest.raises(ValidationError):
+            await audit.resolve_object(runtime.service, objects[0])
+    with pytest.raises(ValidationError):
+        await audit.list_audit_log(runtime.service, objects=3)
+    with pytest.raises(ValidationError):
+        await audit.list_audit_log(runtime.service, created_after="")
+    with pytest.raises(ValidationError):
+        await audit.resolve_objects(runtime.service, None, required=True)
+
+
+async def test_malformed_responses_are_upstream_errors(runtime, fake) -> None:
+    from benchling_tools.errors import UpstreamError
+
+    load(fake)
+    fake.payload_overrides.append(("/audit-log/items", 200, {"items": "nope"}))
+    with pytest.raises(UpstreamError):
+        await audit.list_audit_log(runtime.service)
+    fake.payload_overrides.append(("/audit-log/items", 200, {"items": [], "nextToken": 5}))
+    with pytest.raises(UpstreamError):
+        await audit.list_audit_log(runtime.service)
+    fake.payload_overrides.append(("/audit-log/audit_001", 200, {"no": "id"}))
+    with pytest.raises(UpstreamError):
+        await audit.get_audit_log(runtime.service, "audit_001")
+
+
+async def test_get_and_export_access_denied_carry_the_note(runtime, fake, tmp_path) -> None:
+    load(fake)
+    fake.fail("GET", "/audit-log/audit_001", 403)
+    with pytest.raises(AccessError, match="admin access"):
+        await audit.get_audit_log(runtime.service, "audit_001")
+    fake.fail("GET", "/audit-log/items", 403)
+    with pytest.raises(AccessError, match="admin access"):
+        await audit.export_history(
+            runtime.service, object_ref=ENTRY_ID, path=str(tmp_path / "h.csv")
+        )
+    assert not (tmp_path / "h.csv").exists()
+
+
+async def test_export_rejects_a_directory_and_a_list_of_one(runtime, fake, tmp_path) -> None:
+    load(fake)
+    with pytest.raises(ValidationError):
+        await audit.export_history(runtime.service, object_ref=ENTRY_ID, path=str(tmp_path))
+    result = await audit.export_history(
+        runtime.service, object_ref=[ENTRY_ID], path=str(tmp_path / "one.csv")
+    )
+    assert result["event_count"] == 4
+
+
+def test_csv_cells_render_every_type() -> None:
+    assert audit._csv_cell(True) == "true"
+    assert audit._csv_cell(3) == "3"
+    assert audit._csv_cell(["b", "a"]) == '["b","a"]'
+    assert audit._csv_cell(None) == ""
+
+
+def test_summary_groups_missing_values() -> None:
+    summary = audit.summarize(
+        [
+            {"client_name": None, "user_id": None},
+            {"client_name": "Benchling", "user_id": "ent_a"},
+        ]
+    )
+    assert sorted(summary["clients"], key=lambda c: str(c["value"])) == [
+        {"value": "Benchling", "count": 1},
+        {"value": None, "count": 1},
+    ]
+    assert summary["first_event_at"] is None
+
+
+async def test_export_drops_a_record_repeated_across_pages(runtime, fake, tmp_path) -> None:
+    load(fake)
+    fake.audit_log.insert(2, dict(HISTORY[1]))
+    result = await audit.export_history(
+        runtime.service, object_ref=ENTRY_ID, path=str(tmp_path / "h.csv")
+    )
+    assert result["event_count"] == 4

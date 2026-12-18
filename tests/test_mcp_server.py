@@ -46,6 +46,8 @@ READ_TOOLS = {
     "container_find",
     "container_schema_list",
     "changes_status",
+    "audit_list",
+    "audit_get",
 }
 
 
@@ -94,6 +96,7 @@ async def test_tools_are_annotated_by_whether_they_can_write(client) -> None:
         "changes_plan",
         "changes_apply",
         "changes_export",
+        "audit_export",
     } == set(tools)
     for name in READ_TOOLS:
         assert tools[name].annotations.readOnlyHint is True, name
@@ -1502,6 +1505,7 @@ async def test_every_cli_command_is_one_tool_named_after_its_path(client) -> Non
         "changes_plan",
         "changes_apply",
         "changes_export",
+        "audit_export",
     }
 
 
@@ -1607,6 +1611,7 @@ async def test_every_tool_description_ends_with_its_write_class(client) -> None:
         export="local",
         changes_plan="local",
         changes_export="local",
+        audit_export="local",
         changes_apply="benchling",
     )
     assert set(expected) == set(tools)

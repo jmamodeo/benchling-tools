@@ -79,6 +79,8 @@ Every command, the six change families, spec shapes, result uploads and attachme
 | `container find` | Find containers by exact name, by the entities or registry IDs they hold, or inside a location, box or plate, or check many barcodes in one call and list the invalid, missing, and empty ones. Read-only. |
 | `container get --location` | Read a container and its location path, from its well, box or plate up to the top location. Read-only. |
 | `results capacity` | Report each results table's used rows, known pending results, planned rows, and remaining room under Benchling's 1,000-row limit. Read-only. |
+| `audit list` | List audit-log records for objects, users, actions, or a time range, with a summary of who changed what and through which client. Read-only. |
+| `audit export` | Write one object's full change history to a local CSV or JSON file. Reads Benchling only. |
 | `results verify` | Diff a result upload plan, or with `--payload` the bulk-create body an SDK client sent, against the records Benchling holds. Read-only. |
 
 For example, resolve a handle with `benchling-tools users get HANDLE --env dev`, then use the returned ID with `benchling-tools entry list --creator USER_ID --folder lib_example --env dev`. Handles may also be passed directly to `--creator` or `--author`. To get the newest entry a user created, run `benchling-tools entry list --creator USER_ID --sort created-desc --limit 1 --env dev`.

@@ -420,3 +420,23 @@ async def test_results_verify_payload_replies_match(cli_reply, mcp_reply, fake, 
     )
     assert printed == replied
     assert fake.writes() == []
+
+
+async def test_audit_replies_match(cli_reply, mcp_reply, fake, tmp_path) -> None:
+    from test_audit import load
+
+    load(fake)
+    printed = await cli_reply("audit", "list", "--object", ENTRY_ID, "--limit", "2")
+    assert printed["ok"] is True, printed
+    assert printed == await mcp_reply("audit_list", object=[ENTRY_ID], limit=2)
+    printed = await cli_reply("audit", "get", "audit_002")
+    assert printed["ok"] is True, printed
+    assert printed == await mcp_reply("audit_get", audit_log_id="audit_002")
+    output = tmp_path / "history.csv"
+    printed = await cli_reply(
+        "audit", "export", "--object", ENTRY_ID, "--output", str(output), "--overwrite"
+    )
+    assert printed["ok"] is True, printed
+    replied = await mcp_reply("audit_export", object=ENTRY_ID, output=str(output), overwrite=True)
+    assert printed == replied
+    assert fake.writes() == []

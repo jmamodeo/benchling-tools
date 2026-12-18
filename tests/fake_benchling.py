@@ -316,6 +316,7 @@ def _result_schema_id(item: dict[str, Any]) -> str | None:
 class FakeBenchling:
     def __init__(self) -> None:
         self.calls: list[Call] = []
+        self.audit_log: list[dict[str, Any]] = []
         self.users: list[dict[str, Any]] = [
             {
                 "id": "ent_fixture1",
@@ -773,6 +774,49 @@ class FakeBenchling:
                 result: tuple[int, dict[str, Any]] = method(call, *found.groups())
                 return result
         return 404, {"error": {"message": f"no route {call.method} {call.path}"}}
+
+    def _audit_matches(self, record: dict[str, Any], call: Call) -> bool:
+        params = call.params
+        objects = params.get("objectId.anyOf")
+        if objects:
+            wanted = set(objects.split(","))
+            ids = {record.get("itemId")} | {record.get(f"parentItem{n}Id") for n in (1, 2, 3)}
+            if not wanted & ids:
+                return False
+        for key, field in (
+            ("action.anyOf", "action"),
+            ("userId.anyOf", "userId"),
+            ("reasonCode.anyOf", "reasonCode"),
+            ("id.anyOf", "id"),
+        ):
+            if key in params and record.get(field) not in params[key].split(","):
+                return False
+        created = str(record.get("createdAt", ""))
+        if "createdAt.gte" in params and created < params["createdAt.gte"]:
+            return False
+        if "createdAt.lte" in params and created > params["createdAt.lte"]:
+            return False
+        return True
+
+    def _list_audit_log(self, call: Call) -> tuple[int, dict[str, Any]]:
+        items = [r for r in self.audit_log if self._audit_matches(r, call)]
+        items.sort(key=lambda r: str(r.get("createdAt", "")))
+        if call.params.get("sort") == "createdAt:desc":
+            items.reverse()
+        size = int(call.params.get("pageSize", "50"))
+        start = int(call.params.get("nextToken", "0"))
+        page = items[start : start + size]
+        end = start + size
+        return 200, {
+            "items": deepcopy(page),
+            "nextToken": str(end) if end < len(items) else None,
+        }
+
+    def _get_audit_log(self, call: Call, audit_log_id: str) -> tuple[int, dict[str, Any]]:
+        for record in self.audit_log:
+            if record.get("id") == audit_log_id:
+                return 200, deepcopy(record)
+        return 404, {"error": {"message": "not found"}}
 
     def _list_users(self, call: Call) -> tuple[int, dict[str, Any]]:
         items = self.users
@@ -2255,6 +2299,8 @@ def _content_entity_ids(container: dict[str, Any]) -> set[str]:
 
 
 ROUTES: list[tuple[str, str]] = [
+    (r"/audit-log/items", "GET v3|list_audit_log"),
+    (r"/audit-log/([^/]+)", "GET v3|get_audit_log"),
     (r"/users", "GET v2|list_users"),
     (r"/users/(\w+)", "GET v2|get_user"),
     (r"/container-schemas", "GET v2|list_container_schemas"),

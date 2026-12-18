@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `benchling-tools audit list`, `audit get`, and `audit export`, with the MCP tools `audit_list`, `audit_get`, and `audit_export`, read Benchling audit-log records and one object's change history: who changed what, when, and through which client. `audit list` reads one page of V3 `GET /audit-log/items`, filtered on the server by `--object` (repeatable, up to 10; an entry display ID or entry URL is resolved first), `--action`, `--user`, `--reason-code`, `--created-after`, and `--created-before`, and ordered with `--sort created-asc` (the default) or `created-desc`. Each record uses snake_case keys, and `summary` counts the users, clients, actions, and item types on the page. `audit get AUDIT_LOG_ID` reads V3 `GET /audit-log/{audit_log_id}`. `audit export --object OBJECT --output FILE` pages through the same list for one object and writes every record to a local CSV or JSON file, oldest first by default, with the same filters. Its response is the event count, path, SHA-256 checksum, and summary, not the rows. It does not call the Benchling audit-log export endpoints (V3 `POST /audit-log:export`, V2 `POST /audit/log/{object_id}`), which start an export task on the tenant, so every audit command only reads Benchling. `audit export` writes a local file, like `export`, and works over MCP without `--allow-writes`. If more records match than `--max-events` (default 10,000), nothing is written. An existing file is kept unless `--overwrite` is set. The V3 audit-log endpoints are beta; whether an app needs audit-log or admin access to read them is not verified, and a 403 is reported as `access_denied` with a note saying so.
+
 ### Removed
 
 - **Breaking:** removed `benchling-tools issue draft` and the `issue` command group, and the MCP tool `issue_draft`, which built a bug report or feature request for this repository from structured fields. The `issues` module behind them is gone too. Scripts or agents that call the command or the tool need to stop using them.
