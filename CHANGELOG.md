@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** removed `benchling-tools issue draft` and the `issue` command group, and the MCP tool `issue_draft`, which built a bug report or feature request for this repository from structured fields. The `issues` module behind them is gone too. Scripts or agents that call the command or the tool need to stop using them.
+- **Breaking:** removed the mandatory "When the toolkit cannot do it" rule from `SKILL.md` and the matching instruction from the MCP server, which told agents to offer to log a bug or a feature request on this repository. Agents are no longer asked to offer that. `SKILL.md`, `docs/reference.md`, `docs/threat-model.md`, `CONTRIBUTING.md`, and the bug and feature issue forms no longer mention the command or the tool. The issue forms themselves stay, so anyone can still open an issue on this repository.
+
 ### Changed
 
 - Refreshed the vendored public V3 OpenAPI snapshot and `contracts/openapi-manifest.json` to the 2026-11-23 specification. The V2 snapshot and checksum are unchanged. On the routes this toolkit uses, that specification adds registration-table and inventory-table document part types, adds optional `lookupSchema`, `isSubmittable`, and `submissionStatus` fields on `DocumentPartLookupTable`, notes a 50,000-cell cap on unstructured tables in create and insert descriptions, and removes the deprecated `content` and `sectionUuid` properties from `UpdateEntryInput`. Request and response shapes this toolkit already sends and parses are unchanged: writes use `partsMutation`, not the removed fields, and reads keep unknown part types as opaque data.
