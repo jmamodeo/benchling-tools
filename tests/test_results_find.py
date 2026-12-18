@@ -668,3 +668,57 @@ async def test_bad_cursors_are_validation_errors(runtime, fake) -> None:
     for cursor in ("", "tok", other, listing_json):
         with pytest.raises(ValidationError):
             await find_results(runtime.service, schema=SCHEMA, cursor=cursor)
+
+
+async def test_continued_scan_does_not_repeat_pending_result_from_v3(runtime, fake) -> None:
+    setup(fake)
+    fake.results = [
+        result("result_p1", "RUN-7", entry=None, created="2026-11-19T00:00:01Z"),
+        result("result_a", "RUN-7", created="2026-11-19T00:00:02Z"),
+        result("result_b", "RUN-7", created="2026-11-19T00:00:03Z"),
+    ]
+    fake.results_page_size = 1
+    fake.assay_results = [v2_pending("v2-p1", "result_p1", "RUN-7")]
+    token = None
+    pending: list[str] = []
+    for _ in range(6):
+        page = await find_results(
+            runtime.service,
+            schema=SCHEMA,
+            where=["Processing run=RUN-7"],
+            max_pages=1,
+            cursor=token,
+        )
+        pending += ids(page["pending"])
+        token = page["next_token"]
+        if token is None:
+            break
+    assert pending == ["result_p1"]
+
+
+async def test_v3_list_that_is_not_a_list_is_upstream_error(runtime, fake, monkeypatch) -> None:
+    setup(fake)
+    for bad in ("nope", None, {"id": "result_a"}):
+
+        async def odd(params, *, cursor=None, bad=bad):
+            return {"items": bad, "next_token": None}
+
+        monkeypatch.setattr(runtime.service, "_result_page", odd)
+        with pytest.raises(UpstreamError, match="unexpected result list"):
+            await find_results(runtime.service, schema=SCHEMA)
+
+
+async def test_cursor_with_wrong_field_types_is_a_validation_error(runtime, fake) -> None:
+    import base64
+
+    setup(fake)
+    for state in (
+        {"kind": "results_find", "v3": 5},
+        {"kind": "results_find", "v2": ["x"]},
+        {"kind": "results_find", "v3_done": "yes"},
+        {"kind": "results_find", "seen": "result_a"},
+        {"kind": "results_find", "seen": [1]},
+    ):
+        cursor = base64.urlsafe_b64encode(json.dumps(state).encode()).decode()
+        with pytest.raises(ValidationError):
+            await find_results(runtime.service, schema=SCHEMA, cursor=cursor)

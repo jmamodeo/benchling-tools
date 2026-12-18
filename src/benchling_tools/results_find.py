@@ -74,6 +74,15 @@ def _cursor_state(cursor: object) -> dict[str, Any]:
         raise ValidationError("cursor is not a next_token from results find") from exc
     if not isinstance(state, dict) or state.get("kind") != "results_find":
         raise ValidationError("cursor is not a next_token from results find")
+    for key in ("v3", "v2"):
+        if state.get(key) is not None and not isinstance(state.get(key), str):
+            raise ValidationError("cursor is not a next_token from results find")
+    for key in ("v3_done", "v2_done"):
+        if key in state and not isinstance(state[key], bool):
+            raise ValidationError("cursor is not a next_token from results find")
+    seen = state.get("seen", [])
+    if not isinstance(seen, list) or any(not isinstance(item, str) for item in seen):
+        raise ValidationError("cursor is not a next_token from results find")
     return state
 
 
@@ -352,7 +361,9 @@ async def find_results(
     v2_scanned = 0
     archived_skipped = 0
     matched: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    # Ids already reported by earlier calls of a continued scan, so a pending result
+    # the V3 list returned before the cut is not added again from the V2 list.
+    seen_ids: set[str] = {item for item in state.get("seen", [])}
 
     def keep(record: dict[str, Any]) -> None:
         nonlocal archived_skipped
@@ -368,7 +379,13 @@ async def find_results(
     while not v3_done and pages_read < max_pages:
         page = await service._result_page(params, cursor=token)
         pages_read += 1
-        for record in page["items"]:
+        records = page["items"]
+        if not isinstance(records, list):
+            raise UpstreamError(
+                "Benchling returned an unexpected result list response",
+                details={"path": "/result/items"},
+            )
+        for record in records:
             if isinstance(record, dict):
                 scanned += 1
                 keep(record)
@@ -453,7 +470,15 @@ async def find_results(
     next_cursor = (
         None
         if complete
-        else _encode_cursor({"v3": token, "v3_done": v3_done, "v2": v2_token, "v2_done": v2_done})
+        else _encode_cursor(
+            {
+                "v3": token,
+                "v3_done": v3_done,
+                "v2": v2_token,
+                "v2_done": v2_done,
+                "seen": sorted(seen_ids),
+            }
+        )
     )
     result: dict[str, Any] = {
         "schema_id": schema_id,

@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format is based on
 ### Added
 
 - Added `benchling-tools results find` and the MCP tool `results_find`. Given a result schema, optional `--where FIELD=VALUE` field conditions, and optional filters for created time, project, or creator, it returns the matching results grouped by entry, with pending results listed separately and marked. It answers which entries hold a given run or tube. Benchling has no server-side filter on a text field value, so it pages through the results with the filters the API supports and matches field values locally. The scan reads at most `--max-pages` pages per source (default 20) and says in `limit_note` when that cut it short. It reads only.
+- Fixed `results find` so that continuing a cut-short scan with `--cursor` no longer repeats a pending result that the V3 list had already returned before the cut; the continuation token now carries the ids already reported. A V3 result list whose `items` is not a list, and a `--cursor` whose fields have the wrong types, are now reported as errors instead of being read as an empty or restarted scan.
 
 ### Removed
 
