@@ -366,7 +366,9 @@ async def test_cursor_equal_to_next_token_is_a_repeated_token(runtime, fake, mon
     setup(fake)
     from benchling_tools.results_find import _encode_cursor
 
-    cursor = _encode_cursor({"v3": "tok", "v3_done": False, "v2": None, "v2_done": False})
+    cursor = _encode_cursor(
+        {"v3": "tok", "v3_done": False, "v2": None, "v2_done": False, "seen": []}
+    )
 
     async def same(params, *, cursor=None):
         return {"items": [], "next_token": "tok"}
@@ -938,7 +940,14 @@ async def test_results_find_max_pages_limit_cursor_padding_schema_kind_and_schem
 
     # Cursor whose unpadded base64 length % 4 == 3 exercises -len % 4 == 1 padding
     raw_bytes = json.dumps(
-        {"kind": "results_find", "v3": "a", "v3_done": False, "v2_done": True}
+        {
+            "kind": "results_find",
+            "v3": "a",
+            "v3_done": False,
+            "v2": None,
+            "v2_done": True,
+            "seen": [],
+        }
     ).encode()
     while len(raw_bytes) % 3 != 2:
         raw_bytes += b" "
@@ -1073,3 +1082,92 @@ async def test_empty_string_next_token_still_ends_the_scan(runtime, fake) -> Non
     found = await find_results(runtime.service, schema=SCHEMA)
     assert found["scanned"] == 1
     assert found["complete"] is True
+
+
+def _all_ids(page: dict) -> list[str]:
+    found = [item["id"] for group in page["entries"] for item in group["results"]]
+    return found + ids(page["pending"])
+
+
+async def test_continued_scan_repeats_and_drops_nothing_with_pending_results(runtime, fake) -> None:
+    setup(fake)
+    fake.results = [
+        result(
+            f"result_{i}",
+            "RUN-7",
+            entry=None if i in (1, 4) else ENTRY_ID,
+            created=f"2026-11-19T00:00:{i:02d}Z",
+        )
+        for i in range(7)
+    ]
+    fake.results_page_size = 2
+    fake.assay_result_page_size = 1
+    fake.assay_results = [
+        v2_pending("v2-p1", "result_1", "RUN-7"),
+        v2_pending("v2-p4", "result_4", "RUN-7"),
+        *(v2_pending(f"v2-x{j}", f"result_x{j}", "RUN-7") for j in range(3)),
+    ]
+    where = ["Processing run=RUN-7"]
+    full = await find_results(runtime.service, schema=SCHEMA, where=where)
+    assert full["complete"] is True
+    expected = sorted(_all_ids(full))
+    assert len(expected) == len(set(expected)) == 10
+    for max_pages in (1, 2, 3):
+        token = None
+        collected: list[str] = []
+        for _ in range(30):
+            page = await find_results(
+                runtime.service,
+                schema=SCHEMA,
+                where=where,
+                max_pages=max_pages,
+                cursor=token,
+            )
+            collected += _all_ids(page)
+            token = page["next_token"]
+            if token is None:
+                break
+        assert token is None
+        assert sorted(collected) == expected
+
+
+async def test_cursor_missing_a_key_is_a_validation_error_before_any_request(runtime, fake) -> None:
+    import base64
+
+    from benchling_tools.results_find import _encode_cursor
+
+    setup(fake)
+    fake.results_page_size = 2
+    first = await find_results(runtime.service, schema=SCHEMA, max_pages=1)
+    token = first["next_token"]
+    state = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    assert set(state) == {"kind", "v3", "v2", "v3_done", "v2_done", "seen"}
+    for key in ("v3", "v2", "v3_done", "v2_done", "seen"):
+        cursor = _encode_cursor({k: v for k, v in state.items() if k != key})
+        before = len(fake.calls)
+        with pytest.raises(ValidationError, match="not a next_token"):
+            await find_results(runtime.service, schema=SCHEMA, cursor=cursor)
+        assert len(fake.calls) == before
+    # The unchanged token still continues the scan.
+    rest = await find_results(runtime.service, schema=SCHEMA, cursor=token)
+    assert rest["complete"] is True
+
+
+async def test_upstream_error_partway_through_a_scan_is_not_a_partial_success(
+    runtime, fake
+) -> None:
+    for path in ("/result/items", "/assay-results"):
+        setup(fake)
+        fake.results_page_size = 2
+        fake.assay_result_page_size = 1
+        fake.assay_results = [v2_pending(f"v2-x{j}", f"result_x{j}", "RUN-7") for j in range(3)]
+        fake.fail("GET", path, 500, skip=1, times=10)
+        with pytest.raises(UpstreamError):
+            await find_results(runtime.service, schema=SCHEMA)
+        fake.faults.clear()
+    setup(fake)
+    fake.results_page_size = 2
+    first = await find_results(runtime.service, schema=SCHEMA, max_pages=1)
+    fake.fail("GET", "/result/items", 503, times=10)
+    with pytest.raises(UpstreamError):
+        await find_results(runtime.service, schema=SCHEMA, cursor=first["next_token"])

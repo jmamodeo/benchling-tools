@@ -80,7 +80,12 @@ def _cursor_state(cursor: object) -> dict[str, Any]:
     for key in ("v3_done", "v2_done"):
         if key in state and not isinstance(state[key], bool):
             raise ValidationError("cursor is not a next_token from results find")
-    seen = state.get("seen", [])
+    # Every next_token this command returns has all of these keys, so a cursor
+    # without one was cut or edited. Reading a missing key as its default would
+    # restart a source or forget the results already reported, and repeat them.
+    if any(key not in state for key in ("v3", "v2", "v3_done", "v2_done", "seen")):
+        raise ValidationError("cursor is not a next_token from results find")
+    seen = state["seen"]
     if not isinstance(seen, list) or any(not isinstance(item, str) for item in seen):
         raise ValidationError("cursor is not a next_token from results find")
     return state
