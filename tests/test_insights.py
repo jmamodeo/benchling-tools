@@ -446,3 +446,11 @@ async def test_mcp_limit_accepts_what_the_cli_accepts(
         )
     cli_outcome = _limit_outcome(json.loads(printed.stdout))
     assert _limit_outcome(reply.structuredContent) == cli_outcome
+
+
+async def test_mcp_insights_list_limit_schemas_say_integer() -> None:
+    pool = RuntimePool(runtimes={})
+    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
+    await pool.close()
+    for tool in ("insights_dashboards_list", "insights_views_list"):
+        assert tools[tool].inputSchema["properties"]["limit"]["type"] == "integer", tool
