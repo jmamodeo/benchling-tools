@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import json
@@ -703,9 +704,47 @@ async def test_non_string_next_token_while_paging_tables_writes_nothing(
             await _run(runtime, path, entries=[ENTRY_ID])
         assert not path.exists()
 
-    # The check is removed after the export, so the service's API is unchanged.
+    # The stricter token check ends with the export, so the service's API is unchanged.
     runtime.service.api.request = base_request
     _install(fake)
     summary = await _run(runtime, tmp_path / "after.json", entries=[ENTRY_ID, SECOND])
     assert summary["row_count"] == 6
     assert runtime.service.api.request == base_request
+
+
+async def test_strict_token_check_stays_inside_the_several_entry_export(
+    runtime, fake, tmp_path
+) -> None:
+    """A concurrent call on the same client keeps the shared pager's older behavior."""
+    _install(fake)
+    fake.parts_page_size = 1
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = runtime.service.api.request
+
+    async def wrapped(method, path, **kwargs):
+        payload = await original(method, path, **kwargs)
+        if path.endswith("/parts/items") and not started.is_set():
+            started.set()
+            await release.wait()
+        if path.endswith("/parts/items") and isinstance(payload, dict) and payload.get("nextToken"):
+            return {**payload, "nextToken": 0}
+        return payload
+
+    runtime.service.api.request = wrapped
+    export_task = asyncio.create_task(
+        _run(runtime, tmp_path / "during.json", entries=[ENTRY_ID, SECOND])
+    )
+    await started.wait()
+    # This task did not start the export, so it must not inherit the stricter check.
+    seen = [
+        item
+        async for item in runtime.service.api.paginate(
+            f"/entry/{ENTRY_ID}/parts/items", params={"pageSize": 1}
+        )
+    ]
+    release.set()
+    with pytest.raises(UpstreamError, match="pagination token that is not a string"):
+        await export_task
+    assert seen
+    assert not (tmp_path / "during.json").exists()

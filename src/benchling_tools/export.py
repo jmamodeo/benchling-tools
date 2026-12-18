@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import listing
+from .api import strict_pagination_tokens
 from .errors import NotFoundError, UpstreamError, ValidationError
 from .redact import redact_text
 from .services import (
@@ -749,98 +750,74 @@ async def export_entries(
         entries, folder, project, modified_after=modified_after, modified_before=modified_before
     )
     destination = _destination(path, overwrite=replace)
-    api = service.api
-    original_request = api.request
-
-    async def checked_request(*args: Any, **kwargs: Any) -> Any:
-        # The shared pager reads a falsey nextToken such as 0 as the end of the list.
-        # Check replies here, for the several-entry export only, so a malformed token
-        # cannot write an incomplete export. Older commands keep the shared pager.
-        payload = await original_request(*args, **kwargs)
-        token = payload.get("nextToken") if isinstance(payload, dict) else None
-        if token is not None and not isinstance(token, str):
-            path = args[1] if len(args) > 1 else kwargs.get("path")
-            raise UpstreamError(
-                "Benchling returned a pagination token that is not a string",
-                details={"path": path},
-            )
-        return payload
-
-    setattr(api, "request", checked_request)  # noqa: B010
+    # The shared pager reads a falsey nextToken such as 0 as the end of the list.
+    # Ask it to reject a token that is not a string, only for this export's task,
+    # so a malformed token cannot write an incomplete export and a concurrent
+    # call on the same client keeps the older pager behavior.
+    token = strict_pagination_tokens.set(True)
     try:
-        return await _export_selected_entries(
-            service, selection, destination, selected_format=selected_format, replace=replace
-        )
+        chosen = await _select_entries(service, selection)
+        tables: list[dict[str, Any]] = []
+        loaded: list[tuple[str, str | None, str, list[str], list[dict[str, Any]]]] = []
+        for entry_id in chosen:
+            listed = await service.list_result_tables(entry_id, strict_structure=True)
+            for note in listed["items"]:
+                table_id = str(note["table_id"])
+                columns, rows, source = await _load_listed_table(
+                    service, "results-table", table_id, entry_id
+                )
+                name = note.get("name") if isinstance(note.get("name"), str) else None
+                if not name:
+                    name = source.get("name") if isinstance(source.get("name"), str) else None
+                loaded.append((entry_id, name, table_id, columns, rows))
+                summary: dict[str, Any] = {
+                    "entry_id": entry_id,
+                    "table_id": table_id,
+                    "table_name": name,
+                    "row_count": len(rows),
+                    "part_id": source.get("part_id"),
+                }
+                if source.get("export_via") == "assay_results":
+                    summary["export_via"] = "assay_results"
+                tables.append(summary)
+        columns = list(_ROW_IDENTITY)
+        names = _multi_column_names([table_columns for _, _, _, table_columns, _ in loaded])
+        for renamed in names:
+            for target in renamed.values():
+                if target not in columns:
+                    columns.append(target)
+        rows_out: list[dict[str, Any]] = []
+        for (entry_id, name, table_id, table_columns, rows), renamed in zip(
+            loaded, names, strict=True
+        ):
+            for row in rows:
+                merged = dict.fromkeys(columns)
+                merged.update({"entry_id": entry_id, "table_name": name, "table_id": table_id})
+                for column in table_columns:
+                    merged[renamed[column]] = row.get(column)
+                rows_out.append(merged)
+        source_out: dict[str, Any] = {
+            "selection": selection["mode"],
+            **selection["filters"],
+            "entry_ids": chosen,
+            "tables": tables,
+        }
+        payload = _render(_MULTI_KIND, columns, rows_out, source_out, file_format=selected_format)
+        _write(destination, payload, overwrite=replace)
+        return {
+            "kind": _MULTI_KIND,
+            "format": selected_format,
+            "path": str(destination),
+            "row_count": len(rows_out),
+            "columns": columns,
+            "checksum": hashlib.sha256(payload).hexdigest(),
+            "checksum_algorithm": "sha256",
+            "source": source_out,
+            "entry_count": len(chosen),
+            "table_count": len(tables),
+        }
     finally:
-        setattr(api, "request", original_request)  # noqa: B010
-
-
-async def _export_selected_entries(
-    service: BenchlingService,
-    selection: dict[str, Any],
-    destination: Path,
-    *,
-    selected_format: str,
-    replace: bool,
-) -> dict[str, Any]:
-    chosen = await _select_entries(service, selection)
-    tables: list[dict[str, Any]] = []
-    loaded: list[tuple[str, str | None, str, list[str], list[dict[str, Any]]]] = []
-    for entry_id in chosen:
-        listed = await service.list_result_tables(entry_id, strict_structure=True)
-        for note in listed["items"]:
-            table_id = str(note["table_id"])
-            columns, rows, source = await _load_listed_table(
-                service, "results-table", table_id, entry_id
-            )
-            name = note.get("name") if isinstance(note.get("name"), str) else None
-            if not name:
-                name = source.get("name") if isinstance(source.get("name"), str) else None
-            loaded.append((entry_id, name, table_id, columns, rows))
-            summary: dict[str, Any] = {
-                "entry_id": entry_id,
-                "table_id": table_id,
-                "table_name": name,
-                "row_count": len(rows),
-                "part_id": source.get("part_id"),
-            }
-            if source.get("export_via") == "assay_results":
-                summary["export_via"] = "assay_results"
-            tables.append(summary)
-    columns = list(_ROW_IDENTITY)
-    names = _multi_column_names([table_columns for _, _, _, table_columns, _ in loaded])
-    for renamed in names:
-        for target in renamed.values():
-            if target not in columns:
-                columns.append(target)
-    rows_out: list[dict[str, Any]] = []
-    for (entry_id, name, table_id, table_columns, rows), renamed in zip(loaded, names, strict=True):
-        for row in rows:
-            merged = dict.fromkeys(columns)
-            merged.update({"entry_id": entry_id, "table_name": name, "table_id": table_id})
-            for column in table_columns:
-                merged[renamed[column]] = row.get(column)
-            rows_out.append(merged)
-    source_out: dict[str, Any] = {
-        "selection": selection["mode"],
-        **selection["filters"],
-        "entry_ids": chosen,
-        "tables": tables,
-    }
-    payload = _render(_MULTI_KIND, columns, rows_out, source_out, file_format=selected_format)
-    _write(destination, payload, overwrite=replace)
-    return {
-        "kind": _MULTI_KIND,
-        "format": selected_format,
-        "path": str(destination),
-        "row_count": len(rows_out),
-        "columns": columns,
-        "checksum": hashlib.sha256(payload).hexdigest(),
-        "checksum_algorithm": "sha256",
-        "source": source_out,
-        "entry_count": len(chosen),
-        "table_count": len(tables),
-    }
+        strict_pagination_tokens.reset(token)
 
 
 def multi_entry_requested(*values: object) -> bool:
