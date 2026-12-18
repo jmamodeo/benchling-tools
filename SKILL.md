@@ -29,6 +29,7 @@ Use this skill when the person asks to:
 - read an entry, a section, a document part, an unstructured table, entry fields, or results-table rows
 - get a container by ID or find containers by barcode (many at once) or name
 - export a table or assay results to a local JSON or CSV file
+- list audit-log records, or export one entry's or result's change history to a local file
 - create a notebook entry from a template in a folder, after previewing the creation plan
 - preview a document, table, field, result, or container change, and apply it only after they accept that plan
 
@@ -212,6 +213,19 @@ benchling-tools export --kind results-table --project src_example --modified-aft
 ```
 
 `--kind` is `table`, `results-table`, or `assay-results`. `--format` is `json` or `csv`. `--output` is required (`-o` is the short form). `table` needs `--part`, and so does `results-table` unless several entries are selected. A `docpart_…` id comes from `entry inspect`. A `strtbl_…` id from `results tables` needs `--kind results-table` and `--entry` for that same entry. `--kind table` rejects a `strtbl_…` id. `assay-results` takes `--entry` and `--schema`. Add `--overwrite` only when the person asked to replace that file. To put the results tables of several entries in one file, use `--kind results-table` with `--entries ENTRY` (repeat it for each entry), `--folder FOLDER`, or `--project PROJECT` with `--modified-after`, `--modified-before`, or both. Each row starts with `entry_id`, `table_name`, and `table_id`, and the summary adds `entry_count` and `table_count`. Do not combine these with `--part`, `--entry`, or `--schema`.
+
+### Change history
+
+`audit list` reads one page of audit-log records. Repeat `--object` (up to 10) to name entries, results, or other objects; an entry display ID or entry URL is resolved first. `--action`, `--user` (`ent_…`), `--reason-code`, `--created-after`, and `--created-before` filter on the server. `--sort created-desc` puts the newest first. `summary` counts who changed what, and through which client, on that page. `audit get AUDIT_LOG_ID` reads one record.
+
+`audit export --object OBJECT --output FILE` writes one object's full history to a local CSV or JSON file and returns the event count, checksum, and summary, not the rows. It reads the audit-log list itself and never starts a Benchling export task. It keeps an existing file unless `--overwrite` is set. If more records match than `--max-events`, nothing is written. All three commands only read Benchling. The audit-log endpoints are beta and may need audit-log or admin access; report an `access_denied` error to the person rather than retrying.
+
+```console
+benchling-tools audit list --object etr_example --sort created-desc --env NAME
+benchling-tools audit list --object result_example --created-after 2026-06-01 --env NAME
+benchling-tools audit get AUDIT_LOG_ID --env NAME
+benchling-tools audit export --object EXP-0001 --format csv --output history.csv --env NAME
+```
 
 ## Preview, then apply
 
@@ -419,4 +433,4 @@ benchling-tools mcp serve --allow-writes ENV
 
 Do not add `--allow-writes` unless the person asked to allow writes for that environment. `export` takes `kind`, `output`, `format`, and optional `part_id`, `entry`, and `schema_id`. For the results tables of several entries, pass `kind` `results-table` and `entries` (a list), `folder`, or `project` with `modified_after`, `modified_before`, or both. It returns the same summary as the CLI and writes a local file only. `changes_export` takes `plan_id`, `output`, and optional `force`, and writes a self-contained portable plan bundle locally. `changes_apply` for entry creation returns the new entry ID and `web_url`; for results uploads it returns `web_url` and `next_step`: relay it to the user so they can accept pending results. `changes_plan` takes `env`, an optional `entry`, `family` (`entry`, `document`, `table`, `fields`, `results`, or `containers`), and `spec` (a JSON object with the same shapes as the `--spec` file, including table-specific result `batches`). Omit `entry` for entry and container plans. `changes_status` accepts a plan ID or portable plan file/bundle, plus `wait` and `timeout` to poll result tasks, and does not need `--allow-writes`. `results_pending` takes one of `entry`, `plan_id`, `result_ids`, or `schema_id` with `created_after`; `results_pending` and `results_verify` accept an applied result plan ID or portable plan file/bundle, read pushed results back including pending ones, and do not need `--allow-writes`.
 
-Tools for this workflow: `auth_status`, `doctor`, `entry_list`, `schema_list`, `schema_find`, `entry_resolve`, `entry_inspect`, `entry_get`, `entry_bulk_get`, `folder_get`, `users_list`, `users_get`, `insights_dashboards_list`, `insights_dashboards_get`, `insights_blocks_get`, `insights_views_list`, `insights_views_get`, `template_get`, `template_list`, `entry_fields_get`, `section_get`, `part_get`, `table_get`, `schema_get`, `container_get`, `container_find`, `container_schema_list`, `results_list`, `results_get`, `blob_get`, `blob_download`, `results_tables`, `results_capacity`, `results_rows`, `results_find`, `results_pending`, `results_verify`, `results_diff`, `export`, `changes_plan`, `changes_apply`, `changes_export`, `changes_status`. Only `auth_status` takes no environment.
+Tools for this workflow: `auth_status`, `doctor`, `entry_list`, `schema_list`, `schema_find`, `entry_resolve`, `entry_inspect`, `entry_get`, `entry_bulk_get`, `folder_get`, `users_list`, `users_get`, `insights_dashboards_list`, `insights_dashboards_get`, `insights_blocks_get`, `insights_views_list`, `insights_views_get`, `template_get`, `template_list`, `entry_fields_get`, `section_get`, `part_get`, `table_get`, `schema_get`, `container_get`, `container_find`, `container_schema_list`, `results_list`, `results_get`, `blob_get`, `blob_download`, `results_tables`, `results_capacity`, `results_rows`, `results_find`, `results_pending`, `results_verify`, `results_diff`, `export`, `changes_plan`, `changes_apply`, `changes_export`, `changes_status`, `audit_list`, `audit_get`, `audit_export`. Only `auth_status` takes no environment.

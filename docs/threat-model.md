@@ -101,7 +101,7 @@ The write surface is the entry, document, table, fields, and results families. T
 - Result updates require each id to be on the selected entry (`Result is not on the selected entry` otherwise), a schema, and a `modifiedAt`. Only mapped columns that actually change are included. Unmapped columns are ignored and named in a warning. The CSV is read at plan time. Apply does not re-read it and does not follow a path stored in the request.
 - A result-update request on a family other than `results` is rejected in `ChangePlanner.plan`.
 
-`export` and `results rows` are reads of Benchling. Export's write is a local file. An existing file is left in place unless overwrite is set, using `os.link` so the no-overwrite path does not replace it.
+`export`, `audit export`, and `results rows` are reads of Benchling. Export's write is a local file. `audit export` pages `GET /audit-log/items` and writes the file locally instead of calling the audit-log export endpoints, which start an export task on the tenant. An existing file is left in place unless overwrite is set, using `os.link` so the no-overwrite path does not replace it.
 
 `--allow-writes ENV` is repeatable and is checked in `changes_apply` before `planner.apply`. Startup rejects an allow-list name that is not a configured environment. `changes_plan` and `changes_status` do not consult the allow-list. `changes_status` still runs `_check_plan_scope`, so a plan from another environment or tenant is not returned.
 

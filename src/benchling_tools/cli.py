@@ -18,7 +18,7 @@ import typer
 from pydantic import WithJsonSchema
 from typer.core import TyperGroup
 
-from . import __version__, capacity, insights, listing
+from . import __version__, audit, capacity, insights, listing
 from .blob_download import download_blob
 from .change_spec import CHANGE_SPECIFICATION_SCHEMA, parse_change_specification
 from .commands import (
@@ -186,6 +186,7 @@ results_app = typer.Typer(help="Read result records and results-table rows.")
 blob_app = typer.Typer(help="Read blob or attachment metadata and download files.")
 container_app = typer.Typer(help="Read and search inventory containers.")
 container_schema_app = typer.Typer(help="List container schemas.")
+audit_app = typer.Typer(help="Read audit-log records and one object's change history.")
 insights_app = typer.Typer(
     help="Read Insights dashboards, their blocks, and custom warehouse views."
 )
@@ -210,6 +211,7 @@ app.add_typer(results_app, name="results")
 app.add_typer(blob_app, name="blob")
 app.add_typer(container_app, name="container")
 container_app.add_typer(container_schema_app, name="schema")
+app.add_typer(audit_app, name="audit")
 app.add_typer(insights_app, name="insights")
 insights_app.add_typer(insights_dashboards_app, name="dashboards")
 insights_app.add_typer(insights_blocks_app, name="blocks")
@@ -2241,6 +2243,164 @@ async def export_data(
         part_id=part_id,
         entry=entry,
         schema_id=schema_id,
+    )
+
+
+_AUDIT_OBJECT_HELP = (
+    "Object API id, such as an entry (etr_…) or result (result_…). An entry display ID "
+    "or entry URL is resolved first. Repeatable, up to 10."
+)
+_AUDIT_AFTER_HELP = (
+    "Inclusive lower bound on the event time. A bare YYYY-MM-DD is the start of that UTC "
+    "day; a timestamp must include a time zone."
+)
+_AUDIT_BEFORE_HELP = (
+    "Inclusive upper bound on the event time. A bare YYYY-MM-DD is the end of that UTC "
+    "day; a timestamp must include a time zone."
+)
+
+
+@audit_app.command("list")
+@command(read_only=True, mcp_params={"limit": mcp_integer(_LIMIT_HELP)})
+async def audit_list(
+    call: Call,
+    object: list[str] | None = typer.Option(None, "--object", help=_AUDIT_OBJECT_HELP),
+    action: list[str] | None = typer.Option(
+        None, "--action", help="Action display name, such as Created; repeatable, up to 100."
+    ),
+    user: list[str] | None = typer.Option(
+        None, "--user", help="Actor user ID (ent_…); repeatable, up to 100."
+    ),
+    reason_code: list[str] | None = typer.Option(
+        None, "--reason-code", help="Reason code; repeatable, up to 100."
+    ),
+    created_after: str | None = typer.Option(None, "--created-after", help=_AUDIT_AFTER_HELP),
+    created_before: str | None = typer.Option(None, "--created-before", help=_AUDIT_BEFORE_HELP),
+    sort: str = typer.Option(
+        "created-asc",
+        "--sort",
+        help="Order: created-asc (oldest first, the default) or created-desc (newest first).",
+    ),
+    limit: int = typer.Option(50, "--limit", min=1, max=100, help=_LIMIT_HELP),
+    cursor: str | None = typer.Option(None, "--cursor", help=_CURSOR_HELP),
+) -> Any:
+    """List one page of audit-log records, filtered by object, action, user, reason, or time.
+
+    Reads V3 GET /audit-log/items ([List AuditLog items](https://docs.benchling.com/docs/api/benchling-api/audit-log/list)).
+    Each record says who changed what, when, and through which client: action,
+    event description, old and new value, user, client name, item, and time.
+    summary counts the users, clients, actions, and item types on this page and
+    gives its first and last event time. Pass next_token back with --cursor.
+    With no --object, Benchling returns the records the app may read across the
+    tenant. These endpoints are beta and may need audit-log or admin access; a
+    403 is reported as access_denied with that note. Reads only.
+    """
+    return await audit.list_audit_log(
+        call.runtime.service,
+        objects=object,
+        actions=action,
+        users=user,
+        reason_codes=reason_code,
+        created_after=created_after,
+        created_before=created_before,
+        sort=sort,
+        limit=limit,
+        cursor=cursor,
+    )
+
+
+@audit_app.command("get")
+@command(read_only=True)
+async def audit_get(
+    call: Call,
+    audit_log_id: str = typer.Argument(..., help="Audit-log ID, as audit list returns it."),
+) -> Any:
+    """Get one audit-log record by its audit-log ID.
+
+    Reads V3 GET /audit-log/{audit_log_id} ([Get AuditLog by ID](https://docs.benchling.com/docs/api/benchling-api/audit-log/get)).
+    The record uses the same keys as audit list. Reads only.
+    """
+    return await audit.get_audit_log(call.runtime.service, audit_log_id)
+
+
+@audit_app.command("export")
+@command(
+    read_only=False,
+    mcp_params={
+        "max_events": mcp_integer(
+            "Most records to write. If more match, nothing is written and an error is returned."
+        )
+    },
+)
+async def audit_export(
+    call: Call,
+    object: str = typer.Option(
+        ...,
+        "--object",
+        help=(
+            "One object: an API id such as an entry (etr_…) or result (result_…), "
+            "or an entry display ID or entry URL."
+        ),
+    ),
+    output: str = typer.Option(
+        ...,
+        "--output",
+        "-o",
+        help="Local file path to write. An existing file is kept unless --overwrite is set.",
+    ),
+    format: str = typer.Option("csv", "--format", help="File format: csv or json."),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help="Replace the file if it already exists."
+    ),
+    action: list[str] | None = typer.Option(
+        None, "--action", help="Action display name, such as Created; repeatable, up to 100."
+    ),
+    user: list[str] | None = typer.Option(
+        None, "--user", help="Actor user ID (ent_…); repeatable, up to 100."
+    ),
+    reason_code: list[str] | None = typer.Option(
+        None, "--reason-code", help="Reason code; repeatable, up to 100."
+    ),
+    created_after: str | None = typer.Option(None, "--created-after", help=_AUDIT_AFTER_HELP),
+    created_before: str | None = typer.Option(None, "--created-before", help=_AUDIT_BEFORE_HELP),
+    sort: str = typer.Option(
+        "created-asc",
+        "--sort",
+        help="Order: created-asc (oldest first, the default) or created-desc (newest first).",
+    ),
+    max_events: int = typer.Option(
+        audit.DEFAULT_MAX_EVENTS,
+        "--max-events",
+        min=1,
+        max=audit.MAX_EVENTS_LIMIT,
+        help="Most records to write. If more match, nothing is written and an error is returned.",
+    ),
+) -> Any:
+    """Write one object's full change history to a local CSV or JSON file and return a summary.
+
+    Pages through V3 GET /audit-log/items with objectId.anyOf set to the object,
+    oldest first by default. It does not call the Benchling audit-log export
+    endpoints (V3 POST /audit-log:export, V2 POST /audit/log/{object_id}), which
+    start an export task on the tenant. The file holds one row per record: time,
+    action, description, old and new value, user, client, item, reason, and
+    parents. The response is the event count, path, SHA-256 checksum, and a
+    summary of who changed what, when, and through which client, not the rows.
+    JSON also stores the summary and the source in the file. An existing file is
+    kept unless --overwrite is set. Benchling is only read.
+    """
+    return await audit.export_history(
+        call.runtime.service,
+        object_ref=object,
+        path=output,
+        file_format=format,
+        overwrite=overwrite,
+        actions=action,
+        users=user,
+        reason_codes=reason_code,
+        created_after=created_after,
+        created_before=created_before,
+        sort=sort,
+        max_events=max_events,
     )
 
 

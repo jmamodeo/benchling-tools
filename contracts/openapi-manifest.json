@@ -44,7 +44,9 @@
         "/sql-dashboard/{sql_dashboard_id}/blocks/items",
         "/sql-dashboard-block/{sql_dashboard_block_id}",
         "/warehouse-custom-view/items",
-        "/warehouse-custom-view/{warehouse_custom_view_id}"
+        "/warehouse-custom-view/{warehouse_custom_view_id}",
+        "/audit-log/items",
+        "/audit-log/{audit_log_id}"
       ]
     },
     {
