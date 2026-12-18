@@ -51,6 +51,7 @@ from .keychain import Keychain, bind_login_fix
 from .models import Envelope, PlanFamily
 from .redact import redact_text
 from .results_diff import diff_results
+from .results_find import DEFAULT_MAX_PAGES, MAX_PAGES_LIMIT, find_results
 from .row_filter import count_tables, filter_page, parse_where
 from .runtime import Runtime
 from .services import part_content
@@ -1402,6 +1403,94 @@ async def results_list(
             created_after=pending_created_after,
         )
     return page
+
+
+_MAX_PAGES_HELP = f"Most pages of 100 results to scan per source, from 1 to {MAX_PAGES_LIMIT} (default {DEFAULT_MAX_PAGES})."
+
+
+@results_app.command("find")
+@command(read_only=True, mcp_params={"max_pages": mcp_integer(_MAX_PAGES_HELP)})
+async def results_find(
+    call: Call,
+    schema: str = typer.Option(
+        ...,
+        "--schema",
+        help="Result schema ID (assaysch_…) or exact result schema name. Required.",
+    ),
+    where: list[str] | None = typer.Option(
+        None,
+        "--where",
+        help=(
+            "FIELD=VALUE; repeatable, all must match. FIELD is a field display name, "
+            "system name, or field-definition id. Matched client-side, exactly as text."
+        ),
+    ),
+    created_after: str | None = typer.Option(
+        None,
+        "--created-after",
+        help="RFC 3339 time, e.g. 2026-11-19T00:00:00Z; results created at or after it.",
+    ),
+    created_before: str | None = typer.Option(
+        None,
+        "--created-before",
+        help="RFC 3339 time; results created at or before it.",
+    ),
+    project: str | None = typer.Option(
+        None, "--project", help="Project ID. Keeps only results in that project."
+    ),
+    creator: list[str] | None = typer.Option(
+        None,
+        "--creator",
+        help="Creator user ID (ent_…) or exact handle; repeatable, any of them.",
+    ),
+    max_pages: int = typer.Option(
+        DEFAULT_MAX_PAGES,
+        "--max-pages",
+        min=1,
+        max=MAX_PAGES_LIMIT,
+        help=_MAX_PAGES_HELP,
+    ),
+    cursor: str | None = typer.Option(
+        None, "--cursor", help="next_token from a scan that stopped at --max-pages."
+    ),
+) -> Any:
+    """Find results of one schema by field value across entries, grouped by entry.
+
+    Answers "which entries hold this run or tube?". Benchling has no server-side
+    filter on a text field value, so the scan sends the filters V3 GET /result/items
+    supports (schema, created time, project, creator), reads pages of 100 results
+    oldest first, and matches each --where FIELD=VALUE locally. A value matches when
+    it is exactly VALUE as text; a link field matches on the linked id; a
+    multi-value field matches when any value does. Without --where every result the
+    filters keep is returned.
+
+    entries lists one group per entry, in the order first matched, each with
+    entry_id, matched, and results. A pending result has no entry until a person
+    accepts it, so pending results are listed under pending and each result has
+    status (accepted or pending) and pending. Each result has id and v3_id (the V3
+    result_… id, or its V2 UUID if a V2 pending result has no v3Id), entry_id,
+    created_at, creator_id, project_id, and matched_fields, the value of each
+    --where field under its display name. Archived results are
+    skipped and counted in archived_skipped.
+
+    The scan reads at most --max-pages pages per source. When Benchling has more
+    results after
+    that, complete is false, truncated is true, next_token is set, and limit_note
+    says the scan was cut short; continue with --cursor NEXT_TOKEN, raise
+    --max-pages, or narrow the filters. An unknown --where field is a
+    validation_error listing the schema's fields. Reads only.
+    """
+    return await find_results(
+        call.runtime.service,
+        schema=schema,
+        where=where,
+        created_after=created_after,
+        created_before=created_before,
+        project=project,
+        creator=creator,
+        max_pages=max_pages,
+        cursor=cursor,
+    )
 
 
 @results_app.command("get")
