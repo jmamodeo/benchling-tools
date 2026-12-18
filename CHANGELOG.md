@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `benchling-tools insights dashboards list`, `insights dashboards get`, `insights blocks get`, `insights views list`, and `insights views get`, and the matching MCP tools `insights_dashboards_list`, `insights_dashboards_get`, `insights_blocks_get`, `insights_views_list`, and `insights_views_get`. They read Insights SQL dashboards, each dashboard's blocks and each block's SQL, and custom warehouse views with their SQL and whether each view exists in the warehouse, through the V3 routes `/sql-dashboard/items`, `/sql-dashboard/{id}`, `/sql-dashboard/{id}/blocks/items`, `/sql-dashboard-block/{id}`, `/warehouse-custom-view/items`, and `/warehouse-custom-view/{id}`. They return definitions only and never run a query, so they return no query results. The lists return one page and `next_token`; dashboard listing filters by exact `--name` and repeatable `--creator`. All five are reads and work over MCP without `--allow-writes`.
+
 ### Removed
 
 - **Breaking:** removed `benchling-tools issue draft` and the `issue` command group, and the MCP tool `issue_draft`, which built a bug report or feature request for this repository from structured fields. The `issues` module behind them is gone too. Scripts or agents that call the command or the tool need to stop using them.
