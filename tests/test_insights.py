@@ -385,3 +385,25 @@ async def test_get_dashboard_reports_denied_blocks(insights_runtime, routes):
     )
     with pytest.raises(AccessError):
         await insights.get_dashboard(insights_runtime.api, "sqldash_1")
+
+
+async def test_insights_reads_use_get_and_preserve_view_metadata(insights_runtime, routes):
+    updated_view = {**VIEW, "modifiedAt": "2026-02-02T03:04:05+00:00"}
+    routes.responses["/api/v3/warehouse-custom-view/items"] = (200, {"items": [updated_view]})
+    routes.responses["/api/v3/warehouse-custom-view/whview_1"] = (200, updated_view)
+
+    await insights.list_dashboards(insights_runtime.api)
+    await insights.get_dashboard(insights_runtime.api, "sqldash_1")
+    await insights.get_block(insights_runtime.api, "sqlblk_a")
+    views_page = await insights.list_views(insights_runtime.api)
+    view = await insights.get_view(insights_runtime.api, "whview_1")
+
+    assert [req.method for req in routes.requests] == ["GET"] * 6
+    assert views_page["items"][0]["modified_at"] == "2026-02-02T03:04:05Z"
+    assert views_page["routing"] == {
+        "api_version": 3,
+        "path": "/warehouse-custom-view/items",
+        "server_side": [],
+        "client_side": [],
+    }
+    assert view["modified_at"] == "2026-02-02T03:04:05Z"
