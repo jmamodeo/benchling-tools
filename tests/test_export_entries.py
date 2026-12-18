@@ -748,3 +748,30 @@ async def test_strict_token_check_stays_inside_the_several_entry_export(
         await export_task
     assert seen
     assert not (tmp_path / "during.json").exists()
+
+
+async def test_table_name_that_is_not_a_string_falls_back_to_the_loaded_name(
+    runtime, fake, tmp_path
+) -> None:
+    _install(fake)
+    fake.entry_result_tables[SECOND][1]["name"] = 7
+    summary = await _run(runtime, tmp_path / "names.json", entries=[SECOND])
+    tables = summary["source"]["tables"]
+    assert tables[1]["table_id"] == "strtbl_b"
+    assert tables[1]["table_name"] == "Plate B"
+
+
+async def test_older_results_tables_listing_keeps_reading_null_days_as_empty(runtime, fake) -> None:
+    _install(fake)
+    before = await runtime.service.list_result_tables(SECOND)
+    _answer(
+        runtime,
+        lambda path: path.startswith("/entries/"),
+        lambda payload: _entry_body(payload, lambda e: {**e, "days": None}),
+    )
+    listed = await runtime.service.list_result_tables(SECOND)
+    assert listed["items"] == []
+    # The several-entry export still rejects the same reply.
+    with pytest.raises(UpstreamError, match="unexpected entry structure"):
+        await runtime.service.list_result_tables(SECOND, strict_structure=True)
+    assert before["items"]
