@@ -1171,3 +1171,38 @@ async def test_upstream_error_partway_through_a_scan_is_not_a_partial_success(
     fake.fail("GET", "/result/items", 503, times=10)
     with pytest.raises(UpstreamError):
         await find_results(runtime.service, schema=SCHEMA, cursor=first["next_token"])
+
+
+async def test_cursor_with_every_key_but_a_bad_seen_is_a_validation_error(runtime, fake) -> None:
+    from benchling_tools.results_find import _encode_cursor
+
+    setup(fake)
+    base = {"kind": "results_find", "v3": None, "v2": None, "v3_done": True, "v2_done": True}
+    for seen in ("result_a", [1], ["result_a", None], {"result_a": True}):
+        before = len(fake.calls)
+        with pytest.raises(ValidationError, match="not a next_token"):
+            await find_results(
+                runtime.service, schema=SCHEMA, cursor=_encode_cursor({**base, "seen": seen})
+            )
+        assert len(fake.calls) == before
+    # A seen list of strings is accepted.
+    done = await find_results(
+        runtime.service, schema=SCHEMA, cursor=_encode_cursor({**base, "seen": ["result_a"]})
+    )
+    assert done["complete"] is True
+
+
+async def test_older_results_list_still_reads_a_missing_items_key_as_empty(runtime, fake) -> None:
+    setup(fake)
+    _serve_pages(runtime, "/result/items", [{"nextToken": None}])
+    page = await runtime.service.list_results(schema_id=SCHEMA)
+    assert page["items"] == []
+
+
+async def test_mcp_max_pages_schema_says_integer(runtime, fake) -> None:
+    from benchling_tools.runtime import RuntimePool
+
+    pool = RuntimePool(runtimes={"sandbox": runtime_for(fake)})
+    tools = {tool.name: tool for tool in await build_mcp_server(pool).list_tools()}
+    schema = tools["results_find"].inputSchema["properties"]["max_pages"]
+    assert schema["type"] == "integer"
