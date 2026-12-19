@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: "Requires a stdio MCP client and benchling-tools (Python 3.11+). Benchling calls require a configured app and network access to its tenant. Tool discovery, the skill and configuration diagnostics work without credentials."
 metadata:
   summary: "Read and export Benchling records through MCP. Preview changes to entries, documents, tables, fields, results and containers, then apply only an approved plan."
-  version: "0.8.0"
+  version: "1.1.0"
   docs_url: "https://github.com/jmamodeo/benchling-tools"
 ---
 

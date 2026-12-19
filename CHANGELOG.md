@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
+MCP-only release: `benchling-tools` now starts a stdio MCP server directly, configured per tenant with `BENCHLING_TENANT_URL`, `BENCHLING_CLIENT_ID`, and `BENCHLING_CLIENT_SECRET` in the client's `env` block. Breaking changes: the CLI, named environments, keychain login, and server write switches are removed; the `issue_draft` tool is removed; plans and journals start fresh per tenant URL; and schema-level argument validation errors now return structured `ok: false` `validation_error` envelopes. New read tools cover Insights dashboards and custom views, result search across entries, multi-entry results-table export, and audit history. `results_diff` can write all differences to a local `output` file, `entry_get` reports truncation and stops paging early, and schema-window pending results are labeled tenant-wide.
+
 ### Added
 
 - `entry_get` with `full: true` now returns `page_complete`, `truncated` (`parts`, `results`, `table_rows`), `warnings` when paged, `pagination.results.total_known`, and an `include_results` option (default `true`) to skip the linked-results walk.
@@ -397,7 +401,8 @@ Coverage and diagnosis release for notebook testing and debug workflows: pending
 - Versioned JSON envelope, stable exit codes, and published JSON schemas.
 - Operating-system trust-store TLS verification.
 
-[Unreleased]: https://github.com/jmamodeo/benchling-tools/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/jmamodeo/benchling-tools/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/jmamodeo/benchling-tools/compare/v0.8.0...v1.1.0
 [0.8.0]: https://github.com/jmamodeo/benchling-tools/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jmamodeo/benchling-tools/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jmamodeo/benchling-tools/compare/v0.5.3...v0.6.0
