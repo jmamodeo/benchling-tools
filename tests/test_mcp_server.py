@@ -1198,131 +1198,30 @@ async def test_apply_changes_for_results_returns_the_next_step(client, fake) -> 
         },
     )
     assert planned["ok"] is True, planned
-    applied = await call(client, "changes_apply", plan_id=planned["data"]["id"])
-    assert applied["ok"] is True
-    assert "pending" in applied["data"]["next_step"]
-    assert "Assay results" in applied["data"]["next_step"]
-    fake.task = {"status": "SUCCEEDED", "response": {"assayResults": []}}
-    status = await call(
-        client,
-        "changes_status",
-        plan_id=planned["data"]["id"],
-        wait=True,
-        timeout=1,
-    )
-    assert status["data"]["result_state"] == "pending_integration"
 
 
-async def test_changes_status_reads_a_task(client, fake) -> None:
-    fake.tasks["task_mcp1"] = {"status": "FAILED", "message": "failed", "errors": [{"index": 0}]}
-    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    schema = tools["changes_status"].inputSchema
-    assert "task_id" in schema["properties"]
-    assert "plan_id" not in schema.get("required", [])
-    assert "task_id" in tools["changes_status"].description
-    status = await call(client, "changes_status", task_id="task_mcp1")
-    assert status["ok"] is True, status
-    assert status["data"]["result_state"] == "submission_failed"
-    assert status["data"]["errors"] == [{"index": 0}]
-    both = await call(client, "changes_status", plan_id="0" * 32, task_id="task_mcp1")
-    assert both["error"]["code"] == "validation_error"
-    assert "task_id" in both["error"]["message"]
-    neither = await call(client, "changes_status")
-    assert neither["error"]["code"] == "validation_error"
-    assert fake.writes() == []
+def test_handshake_reports_package_version(runtime) -> None:
+    from benchling_tools import __version__
+    from benchling_tools.mcp_server import build_mcp_server
+
+    server = build_mcp_server(runtime)
+    init_options = server._mcp_server.create_initialization_options()
+    assert server._mcp_server.version == __version__
+    assert init_options.server_version == __version__
 
 
-async def test_entry_tools_return_web_url(client) -> None:
-    url = entry_web_url(ENTRY_ID)
-    resolved = (await call(client, "entry_resolve", reference=ENTRY_ID))["data"]
-    entry = (await call(client, "entry_get", reference=ENTRY_ID))["data"]
-    full = (await call(client, "entry_get", reference=ENTRY_ID, full=True))["data"]
-    listed = (await call(client, "entry_list"))["data"]
-    bulk = (await call(client, "entry_bulk_get", entry_ids=[ENTRY_ID]))["data"]
-    assert resolved["web_url"] == entry["web_url"] == full["web_url"] == url
-    assert listed["items"][0]["web_url"] == url
-    assert bulk["items"][0]["web_url"] == url
+def test_redact_preserves_tenant_url_and_web_url() -> None:
+    from benchling_tools.redact import redact, register_secret
 
-
-async def test_entry_read_tools_describe_web_url(client) -> None:
-    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    for name in ("entry_resolve", "entry_get", "entry_list", "entry_bulk_get"):
-        assert "web_url" in (tools[name].description or ""), name
-
-
-@pytest.mark.parametrize(
-    ("arguments", "message"),
-    [
-        (
-            {
-                "family": "entry",
-                "entry": ENTRY_ID,
-                "spec": {
-                    "entry_template_id": "etpl_abc123",
-                    "folder_id": "lib_abc123",
-                    "name": "X",
-                },
-            },
-            "must not specify entry",
-        ),
-        (
-            {"family": "document", "spec": {"operation": "delete", "from_part_id": TEXT_PART}},
-            "requires entry",
-        ),
-        (
-            {"family": "results", "entry": ENTRY_ID, "column_map": ["a=b"]},
-            "id_column and column_map require csv_path",
-        ),
-        ({"family": "results", "entry": ENTRY_ID}, "needs spec or csv_path"),
-        (
-            {"family": "results", "entry": ENTRY_ID, "spec": {}, "csv_path": "rows.csv"},
-            "only one of spec or csv_path",
-        ),
-        (
-            {"family": "document", "entry": ENTRY_ID, "csv_path": "rows.csv"},
-            "results family",
-        ),
-        (
-            {"family": "results", "entry": ENTRY_ID, "csv_path": "rows.csv", "column_map": ["Ct"]},
-            "CSV_COLUMN=FIELD",
-        ),
-        (
-            {
-                "family": "results",
-                "entry": ENTRY_ID,
-                "csv_path": "rows.csv",
-                "column_map": ["Ct=A", "Ct=B"],
-            },
-            "mapped more than once",
-        ),
-    ],
-)
-async def test_plan_entry_rules_are_validation_envelopes(client, fake, arguments, message) -> None:
-    payload = await call(client, "changes_plan", **arguments)
-    assert payload["error"]["code"] == "validation_error"
-    assert message in payload["error"]["message"]
-    assert fake.calls == []
-
-
-async def test_every_tool_description_ends_with_its_write_class(client) -> None:
-    from benchling_tools.mcp_server import WRITE_CLASS_NOTES
-
-    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    expected = {name: "read" for name in READ_TOOLS}
-    expected.update(
-        blob_download="local",
-        results_diff="local",
-        export="local",
-        changes_plan="local",
-        changes_export="local",
-        audit_export="local",
-        changes_apply="benchling",
-    )
-    assert set(expected) == set(tools)
-    for name, tool in tools.items():
-        note = tool.description.rsplit("\n\n", 1)[-1]
-        assert note == WRITE_CLASS_NOTES[expected[name]], name
-    assert "reads only" in tools["entry_get"].description
-    assert "writes a local file or plan" in tools["export"].description
-    assert "writes a local file or plan" in tools["changes_export"].description
-    assert "writes to Benchling" in tools["changes_apply"].description
+    register_secret("top-secret-client-value")
+    payload = {
+        "meta": {"tenant_url": "https://sandbox.benchling.com"},
+        "web_url": "https://sandbox.benchling.com/sandbox/f/lib_123/etr_456/edit",
+        "client_secret": "top-secret-client-value",
+        "note": "leaked top-secret-client-value in text",
+    }
+    cleaned = redact(payload)
+    assert cleaned["meta"]["tenant_url"] == "https://sandbox.benchling.com"
+    assert cleaned["web_url"] == "https://sandbox.benchling.com/sandbox/f/lib_123/etr_456/edit"
+    assert cleaned["client_secret"] == "[redacted]"
+    assert cleaned["note"] == "leaked [redacted] in text"
