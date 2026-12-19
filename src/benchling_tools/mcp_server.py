@@ -9,14 +9,16 @@ from contextlib import asynccontextmanager
 from typing import Any, get_args
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
+from pydantic import ValidationError as PydanticValidationError
 from pydantic.fields import FieldInfo
 
 from . import __version__
 from .errors import BenchlingAgentError, UpstreamError, ValidationError
 from .models import Envelope
-from .redact import redact
+from .redact import redact, redact_text
 from .runtime import Runtime
 from .skill import read_skill_md
 from .tools import TOOLS, Handler, auth_status
@@ -83,6 +85,48 @@ def _bind(handler: Handler, runtime: Runtime) -> Handler:
     return invoke
 
 
+def _validation_error_items(exc: PydanticValidationError) -> list[dict[str, Any]]:
+    """Extract field locations, error types, and messages without echoing caller input."""
+    return [
+        {
+            "loc": list(err.get("loc", ())),
+            "type": str(err.get("type", "")),
+            "msg": redact_text(str(err.get("msg", ""))),
+        }
+        for err in exc.errors(include_url=False, include_input=False)
+    ]
+
+
+class _EnvelopeFastMCP(FastMCP):
+    """Convert schema-level argument validation errors on registered tools into envelopes."""
+
+    def __init__(self, *args: Any, runtime: Runtime, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._runtime = runtime
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as exc:
+            tool = self._tool_manager.get_tool(name)
+            if tool is not None and isinstance(exc.__cause__, PydanticValidationError):
+                meta: dict[str, Any] = {}
+                if name != auth_status.__name__:
+                    try:
+                        meta["tenant_url"] = self._runtime.environment.base_url
+                    except BenchlingAgentError:
+                        pass
+                envelope = Envelope.failure(
+                    ValidationError(
+                        "Invalid arguments",
+                        details={"errors": _validation_error_items(exc.__cause__)},
+                    ),
+                    **meta,
+                )
+                return tool.fn_metadata.convert_result(envelope)
+            raise
+
+
 def build_mcp_server(runtime: Runtime | None = None) -> FastMCP:
     active = runtime or Runtime()
 
@@ -94,8 +138,12 @@ def build_mcp_server(runtime: Runtime | None = None) -> FastMCP:
             if runtime is None:
                 await active.close()
 
-    server = FastMCP(
-        "benchling-tools", instructions=INSTRUCTIONS, log_level="WARNING", lifespan=lifespan
+    server = _EnvelopeFastMCP(
+        "benchling-tools",
+        runtime=active,
+        instructions=INSTRUCTIONS,
+        log_level="WARNING",
+        lifespan=lifespan,
     )
     server._mcp_server.version = __version__
     for handler, writes in TOOLS:

@@ -23,7 +23,7 @@ Use an MCP client session, initialize it, discover tools, then send `tools/call`
 {"name":"entry_inspect","arguments":{"reference":"EXP-0001"}}
 ```
 
-Use JSON numbers, booleans, arrays and objects, not strings containing serialized JSON. Read the structured [envelope](../schemas/envelope.schema.json): `schema_version` is `"1.0"`, `ok` indicates tool success, `data` holds the result, `error` contains `code`, `message`, `retryable` and `details` on failure, and `meta` holds metadata. Check protocol errors separately. A successful status or verification call may report a failed task or mismatched records.
+Use JSON numbers, booleans, arrays and objects, not strings containing serialized JSON. Read the structured [envelope](../schemas/envelope.schema.json): `schema_version` is `"1.0"`, `ok` indicates tool success, `data` holds the result, `error` contains `code`, `message`, `retryable` and `details` on failure, and `meta` holds metadata. Tool-level argument validation errors on registered tools return an `ok: false` `validation_error` envelope (without echoing raw input); MCP protocol errors (`isError: true`) are reserved for unknown tools, transport failures, or unexpected server failures. A successful status or verification call may report a failed task or mismatched records.
 
 For paged lists, supply `next_token` as `cursor` to the same tool with the same filters and ordering. A short or empty page can have a continuation. Most lists take `limit` (50 by default, maximum 100). Offset-based reads use the returned pagination metadata. Check `completeness` (retrieval errors only), `page_complete`, `pagination`, `issues`, `warnings` and any `truncated` or `complete` markers before reporting totals.
 

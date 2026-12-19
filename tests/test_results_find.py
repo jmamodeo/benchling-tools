@@ -490,7 +490,11 @@ async def test_mcp_results_find_groups_entries_and_pending(invoke, fake) -> None
 
 async def test_mcp_results_find_requires_schema(client, fake) -> None:
     reply = await client.call_tool("results_find", {})
-    assert reply.isError is True
+    assert reply.isError is False
+    payload = reply.structuredContent
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "validation_error"
+    assert any("schema" in err["loc"] for err in payload["error"]["details"]["errors"])
     assert fake.calls == []
 
 

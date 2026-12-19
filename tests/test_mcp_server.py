@@ -676,7 +676,11 @@ async def test_plan_validation_errors_are_enveloped(client, fake) -> None:
         "changes_plan",
         {"entry": ENTRY_ID, "family": "magic", "spec": {}},
     )
-    assert bad_family.isError is True
+    assert bad_family.isError is False
+    bad_family_payload = bad_family.structuredContent
+    assert bad_family_payload["ok"] is False
+    assert bad_family_payload["error"]["code"] == "validation_error"
+    assert any("family" in err["loc"] for err in bad_family_payload["error"]["details"]["errors"])
 
 
 async def test_apply_changes_without_flags(client, fake) -> None:
@@ -766,7 +770,11 @@ async def test_list_entries_tool_accepts_a_sort_enum(client, fake) -> None:
     (listed,) = [item for item in fake.calls if item.path.endswith("/entries")]
     assert listed.params == {"sort": "createdAt:desc", "pageSize": "1"}
     rejected = await client.call_tool("entry_list", {"sort": "newest"})
-    assert rejected.isError is True
+    assert rejected.isError is False
+    rejected_payload = rejected.structuredContent
+    assert rejected_payload["ok"] is False
+    assert rejected_payload["error"]["code"] == "validation_error"
+    assert any("sort" in err["loc"] for err in rejected_payload["error"]["details"]["errors"])
     assert fake.writes() == []
 
 
@@ -1361,3 +1369,51 @@ def test_redact_preserves_tenant_url_and_web_url() -> None:
     assert cleaned["web_url"] == "https://sandbox.benchling.com/sandbox/f/lib_123/etr_456/edit"
     assert cleaned["client_secret"] == "[redacted]"
     assert cleaned["note"] == "leaked [redacted] in text"
+
+
+async def test_schema_validation_errors_return_unified_envelopes(client, fake) -> None:
+    missing = await client.call_tool("entry_get", {})
+    assert missing.isError is False
+    missing_payload = missing.structuredContent
+    assert missing_payload["ok"] is False
+    assert missing_payload["error"]["code"] == "validation_error"
+    assert missing_payload["meta"]["tenant_url"] == TENANT
+    assert any(err["loc"] == ["reference"] for err in missing_payload["error"]["details"]["errors"])
+
+    wrong_type = await client.call_tool(
+        "entry_get", {"reference": ENTRY_ID, "part_limit": "SENTINEL_BAD_INT"}
+    )
+    assert wrong_type.isError is False
+    wrong_payload = wrong_type.structuredContent
+    assert wrong_payload["ok"] is False
+    assert wrong_payload["error"]["code"] == "validation_error"
+    assert wrong_payload["meta"]["tenant_url"] == TENANT
+    assert any(err["loc"] == ["part_limit"] for err in wrong_payload["error"]["details"]["errors"])
+    assert "SENTINEL_BAD_INT" not in json.dumps(wrong_payload)
+    assert "SENTINEL_BAD_INT" not in str(wrong_type.content)
+
+    bad_enum = await client.call_tool(
+        "changes_plan",
+        {"entry": ENTRY_ID, "family": "SENTINEL_BAD_FAMILY", "spec": {}},
+    )
+    assert bad_enum.isError is False
+    assert "SENTINEL_BAD_FAMILY" not in json.dumps(bad_enum.structuredContent)
+    assert "SENTINEL_BAD_FAMILY" not in str(bad_enum.content)
+
+    unknown = await client.call_tool("unknown_tool_name", {})
+    assert unknown.isError is True
+    assert fake.writes() == []
+
+
+async def test_schema_validation_envelope_works_without_configured_tenant(fake) -> None:
+    from conftest import Session
+
+    from benchling_tools.mcp_server import build_mcp_server
+    from benchling_tools.runtime import Runtime
+
+    unconfigured = Session(build_mcp_server(Runtime()))
+    missing = await unconfigured.call_tool("entry_get", {})
+    assert missing.isError is False
+    assert missing.structuredContent["ok"] is False
+    assert missing.structuredContent["error"]["code"] == "validation_error"
+    assert missing.structuredContent["meta"] == {}
