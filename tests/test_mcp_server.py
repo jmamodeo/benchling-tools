@@ -269,9 +269,17 @@ async def test_full_entry_pages_parts_results_and_table_rows(client, fake) -> No
     assert first["pagination"]["results"] == {
         "offset": 0,
         "returned": 2,
-        "total": 3,
+        "total": None,
+        "total_known": False,
         "next_offset": 2,
     }
+    assert first["page_complete"] is False
+    assert first["truncated"] == {
+        "parts": True,
+        "results": True,
+        "table_rows": [TABLE_PART],
+    }
+    assert len(first["warnings"]) == 3
     assert first["pagination"]["table_rows"] == {"offset": 0, "limit_per_table": 1}
     assert len(first["tables"][TABLE_PART]["content"]["rows"]) == 1
     assert first["tables"][TABLE_PART]["pagination"] == {
