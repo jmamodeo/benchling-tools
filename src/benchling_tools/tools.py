@@ -824,9 +824,11 @@ async def results_list(
     each results table on the entry created at or after T (V2 GET /assay-results by
     schemaId and createdAt.gte, keeping records with no entryId). Benchling ties
     those to no entry or table, so they may come from another entry. pending has
-    sources (this_home, and schema_window or null), plans, count, items (at most
-    page_size, in the results_pending item shape: id is the V2 UUID; each has
-    source this_home or schema_window, deduplicated by V2 id with this_home kept),
+    sources (this_home, and schema_window with scope "tenant_wide_schema" and
+    entry_scoped false, or null), plans, count, counts (this_home and schema_window),
+    items (at most page_size, in the results_pending item shape: id is the V2 UUID;
+    each has source this_home or schema_window, deduplicated by V2 id with this_home
+    kept),
     truncated, not_found, and next_step. It is the same on every page. Plans
     applied from another home are not known. Reads only.
     """
@@ -1961,8 +1963,10 @@ async def results_capacity(
     entry. Benchling does not document whether pending results count toward the
     limit, so fits is unknown_pending when the rows fit only if they do not
     count; fits is unknown when no single V3 part matches the table. An already
-    applied plan_id adds no planned rows. It succeeds even when a table does not
-    fit; relay next_step. Reads only.
+    applied plan_id adds no planned rows. With include_schema_pending and
+    created_after, each table also reports tenant-wide pending_schema with
+    pending_schema_scope "tenant_wide" (not entry-scoped and not used for fits).
+    It succeeds even when a table does not fit; relay next_step. Reads only.
     """
     return await runtime.planner.results_capacity(
         reference,

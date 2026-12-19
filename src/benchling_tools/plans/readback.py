@@ -39,10 +39,10 @@ NO_ENTRY_PLANS_NEXT_STEP = (
 
 
 SCHEMA_WINDOW_NOTE = (
-    "schema_window records are pending results of the table's result schema created at or "
-    "after created_after on any entry. Benchling ties a pending result to no entry or table "
-    "until it is accepted (V2 assay-result lists have no entry filter), so they may belong "
-    "to another entry"
+    "schema_window records are tenant-wide (not entry-scoped): pending results of the "
+    "table's result schema created at or after created_after on any entry. Benchling ties "
+    "a pending result to no entry or table until it is accepted (V2 assay-result lists "
+    "have no entry filter), so they may belong to another entry"
 )
 
 
@@ -131,6 +131,31 @@ def pending_next_step(
         f"{pending} {noun} pending: Benchling has not added {them} to the results table "
         f"yet.{where} {PENDING_REVIEW} Pending results have no entry yet, so "
         "`results_list entry` and `results_rows` do not show them until they are accepted."
+    )
+
+
+def schema_window_next_step_note(
+    count: int, *, created_after: str, has_entry_scoped: bool = False
+) -> str:
+    """Clarify that schema-window pending results are tenant-wide, not entry-scoped."""
+    if has_entry_scoped:
+        if count == 1:
+            return (
+                f"1 more pending result of this schema was found tenant-wide since "
+                f"{created_after}; it may belong to another entry."
+            )
+        return (
+            f"{count} more pending results of this schema were found tenant-wide since "
+            f"{created_after}; they may belong to other entries."
+        )
+    if count == 1:
+        return (
+            f"1 pending result of this schema was found tenant-wide since {created_after}; "
+            "it is tenant-wide (not entry-scoped) and may belong to another entry."
+        )
+    return (
+        f"{count} pending results of this schema were found tenant-wide since {created_after}; "
+        "they are tenant-wide (not entry-scoped) and may belong to other entries."
     )
 
 
