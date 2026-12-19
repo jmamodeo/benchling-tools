@@ -192,12 +192,31 @@ async def entry_get(
             json_schema_extra={"minimum": 1},
         ),
     ] = 250,
+    include_results: Annotated[
+        bool,
+        Field(
+            description=(
+                "Include linked results with full. Set false to skip the linked-results walk."
+            )
+        ),
+    ] = True,
 ) -> Any:
     """Fetch entry metadata, or with full a paged snapshot of its structured content.
 
     web_url is the entry's link in the Benchling web app (V3 webUrl), or null.
+    With full, completeness indicates only whether retrieval had no errors; check
+    page_complete, truncated, warnings, and pagination to see whether parts, tables,
+    or linked results were paged. Linked-result fetching stops early once
+    result_offset + result_limit records are read (reporting total null and
+    total_known false when more pages remain). For full result sets or large entries,
+    use include_results false or call results_list, results_rows, or export.
     """
-    data = await runtime.service.get_entry(reference, full=full)
+    data = await runtime.service.get_entry(
+        reference,
+        full=full,
+        include_results=include_results,
+        max_results=(result_offset + result_limit) if (full and include_results) else None,
+    )
     if not full:
         return data
     all_parts = data["parts"]
@@ -212,11 +231,77 @@ async def entry_get(
         if key in part_ids
     }
     data["results"] = results
+    parts_page = _pagination(part_offset, len(parts), len(all_parts))
+    if not include_results:
+        results_page: dict[str, Any] = {
+            "offset": result_offset,
+            "returned": 0,
+            "total": None,
+            "total_known": False,
+            "next_offset": None,
+            "skipped": True,
+        }
+        results_truncated = False
+    else:
+        has_more_results = bool(data.get("result_retrieval", {}).get("has_more"))
+        if has_more_results:
+            results_page = {
+                "offset": result_offset,
+                "returned": len(results),
+                "total": None,
+                "total_known": False,
+                "next_offset": result_offset + len(results),
+            }
+            results_truncated = True
+        else:
+            results_page = {
+                **_pagination(result_offset, len(results), len(all_results)),
+                "total_known": True,
+            }
+            results_truncated = results_page["next_offset"] is not None
+    parts_truncated = parts_page["next_offset"] is not None
+    truncated_tables = [
+        part_id
+        for part_id, table in data["tables"].items()
+        if table.get("pagination", {}).get("next_offset") is not None
+    ]
+    warnings: list[str] = []
+    if parts_truncated:
+        warnings.append(
+            f"Returned {len(parts)} of {len(all_parts)} parts; "
+            f"page with part_offset={parts_page['next_offset']}."
+        )
+    if results_truncated:
+        if results_page["total_known"]:
+            warnings.append(
+                f"Returned {len(results)} of {results_page['total']} results; "
+                f"page with result_offset={results_page['next_offset']} or use "
+                "results_list/export."
+            )
+        else:
+            warnings.append(
+                f"Returned {len(results)} results (more pages exist; stopped early); "
+                f"page with result_offset={results_page['next_offset']} or use "
+                "results_list/export."
+            )
+    if truncated_tables:
+        warnings.append(
+            f"Truncated table rows for {len(truncated_tables)} table(s) "
+            f"({', '.join(truncated_tables)}); page with table_row_offset or use "
+            "table_get/results_rows/export."
+        )
     data["pagination"] = {
-        "parts": _pagination(part_offset, len(parts), len(all_parts)),
-        "results": _pagination(result_offset, len(results), len(all_results)),
+        "parts": parts_page,
+        "results": results_page,
         "table_rows": {"offset": table_row_offset, "limit_per_table": table_row_limit},
     }
+    data["page_complete"] = not (parts_truncated or results_truncated or bool(truncated_tables))
+    data["truncated"] = {
+        "parts": parts_truncated,
+        "results": results_truncated,
+        "table_rows": truncated_tables,
+    }
+    data["warnings"] = warnings
     return data
 
 

@@ -25,7 +25,7 @@ Use an MCP client session, initialize it, discover tools, then send `tools/call`
 
 Use JSON numbers, booleans, arrays and objects, not strings containing serialized JSON. Read the structured [envelope](../schemas/envelope.schema.json): `schema_version` is `"1.0"`, `ok` indicates tool success, `data` holds the result, `error` contains `code`, `message`, `retryable` and `details` on failure, and `meta` holds metadata. Check protocol errors separately. A successful status or verification call may report a failed task or mismatched records.
 
-For paged lists, supply `next_token` as `cursor` to the same tool with the same filters and ordering. A short or empty page can have a continuation. Most lists take `limit` (50 by default, maximum 100). Offset-based reads use the returned pagination metadata. Check `completeness`, `issues`, `warnings` and any `truncated` or `complete` markers before reporting totals.
+For paged lists, supply `next_token` as `cursor` to the same tool with the same filters and ordering. A short or empty page can have a continuation. Most lists take `limit` (50 by default, maximum 100). Offset-based reads use the returned pagination metadata. Check `completeness` (retrieval errors only), `page_complete`, `pagination`, `issues`, `warnings` and any `truncated` or `complete` markers before reporting totals.
 
 ## Entries and document parts
 
@@ -34,7 +34,7 @@ For paged lists, supply `next_token` as `cursor` to the same tool with the same 
 | Tool | Use |
 |---|---|
 | `entry_resolve` | Resolve `reference` to a canonical entry. |
-| `entry_get` | Read metadata or use `full: true` for content, tables, fields and linked results. `part_offset`/`part_limit` and `result_offset`/`result_limit` default to 0/100, `table_row_offset`/`table_row_limit` to 0/250. |
+| `entry_get` | Read metadata or use `full: true` for content, tables, fields and linked results (`include_results: false` skips linked results). `part_offset`/`part_limit` and `result_offset`/`result_limit` default to 0/100, `table_row_offset`/`table_row_limit` to 0/250. `completeness` reflects retrieval errors only; check `page_complete`, `truncated`, `warnings` and `pagination`. Result fetching stops early once the requested slice is filled (`total: null`, `total_known: false` when more pages remain); use `results_list`, `results_rows` or `export` for full result sets. |
 | `entry_bulk_get` | Give either `entry_ids` or `display_ids`, not both. V2 requests are split at 100 IDs. |
 | `entry_inspect` | Summarize sections, parts, tables, `text_boxes` and `lookup_tables` without fetching linked results. |
 | `entry_list` | Find one page of entries by `project`, `folder`, `schema_id`, exact `name`, `modified_after`, `modified_before`, `creator` or `author`. |
