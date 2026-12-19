@@ -323,10 +323,14 @@ async def test_results_list_reads_the_schema_window_and_keeps_this_home(runtime,
     assert pending["items"][2]["table_id"] is None
     window = pending["sources"]["schema_window"]
     assert window["created_after"] == WINDOW and window["schema_ids"] == [SCHEMA]
+    assert window["scope"] == "tenant_wide_schema" and window["entry_scoped"] is False
     assert window["count"] == 1 and window["complete"] is True
     assert "ties a pending result to no entry or table" in window["note"]
     assert pending["sources"]["this_home"] == {"plans": 1, "count": 2}
     assert pending["count"] == 3
+    assert pending["counts"] == {"this_home": 2, "schema_window": 1}
+    assert "2 results are pending" in pending["next_step"]
+    assert "1 more pending result of this schema was found tenant-wide" in pending["next_step"]
 
     other = await runtime.planner.results_list_pending(
         ENTRY_ID, schema_id="assaysch_other", created_after=WINDOW
@@ -342,7 +346,15 @@ async def test_schema_window_alone_finds_sdk_pushes(runtime, fake, tmp_path) -> 
     pending = await runtime.planner.results_list_pending(ENTRY_ID, created_after=WINDOW)
 
     assert [item["v2_id"] for item in pending["items"]] == [sdk]
+    assert pending["counts"] == {"this_home": 0, "schema_window": 1}
     assert pending["plans"] == [] and pending["next_step"] is not None
+    assert "tenant-wide (not entry-scoped)" in pending["next_step"]
+    assert "Sent to entry" not in pending["next_step"]
+
+    sdk_push(fake, "result_sdk2", "D2", 31)
+    pending_two = await runtime.planner.results_list_pending(ENTRY_ID, created_after=WINDOW)
+    assert pending_two["counts"] == {"this_home": 0, "schema_window": 2}
+    assert "2 pending results of this schema were found tenant-wide" in pending_two["next_step"]
 
 
 async def test_capacity_list_and_diff_share_the_schema_query(runtime, fake, monkeypatch) -> None:
