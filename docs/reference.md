@@ -25,7 +25,7 @@ Use an MCP client session, initialize it, discover tools, then send `tools/call`
 
 Use JSON numbers, booleans, arrays and objects, not strings containing serialized JSON. Read the structured [envelope](../schemas/envelope.schema.json): `schema_version` is `"1.0"`, `ok` indicates tool success, `data` holds the result, `error` contains `code`, `message`, `retryable` and `details` on failure, and `meta` holds metadata. Tool-level argument validation errors on registered tools return an `ok: false` `validation_error` envelope (without echoing raw input); MCP protocol errors (`isError: true`) are reserved for unknown tools, transport failures, or unexpected server failures. A successful status or verification call may report a failed task or mismatched records.
 
-For paged lists, supply `next_token` as `cursor` to the same tool with the same filters and ordering. A short or empty page can have a continuation. Most lists take `limit` (50 by default, maximum 100). Offset-based reads use the returned pagination metadata. Check `completeness`, `issues`, `warnings` and any `truncated` or `complete` markers before reporting totals.
+For paged lists, supply `next_token` as `cursor` to the same tool with the same filters and ordering. A short or empty page can have a continuation. Most lists take `limit` (50 by default, maximum 100). Offset-based reads use the returned pagination metadata. Check `completeness` (retrieval errors only), `page_complete`, `pagination`, `issues`, `warnings` and any `truncated` or `complete` markers before reporting totals.
 
 ## Entries and document parts
 
@@ -34,7 +34,7 @@ For paged lists, supply `next_token` as `cursor` to the same tool with the same 
 | Tool | Use |
 |---|---|
 | `entry_resolve` | Resolve `reference` to a canonical entry. |
-| `entry_get` | Read metadata or use `full: true` for content, tables, fields and linked results. `part_offset`/`part_limit` and `result_offset`/`result_limit` default to 0/100, `table_row_offset`/`table_row_limit` to 0/250. |
+| `entry_get` | Read metadata or use `full: true` for content, tables, fields and linked results (`include_results: false` skips linked results). `part_offset`/`part_limit` and `result_offset`/`result_limit` default to 0/100, `table_row_offset`/`table_row_limit` to 0/250. `completeness` reflects retrieval errors only; check `page_complete`, `truncated`, `warnings` and `pagination`. Result fetching stops early once the requested slice is filled (`total: null`, `total_known: false` when more pages remain); use `results_list`, `results_rows` or `export` for full result sets. |
 | `entry_bulk_get` | Give either `entry_ids` or `display_ids`, not both. V2 requests are split at 100 IDs. |
 | `entry_inspect` | Summarize sections, parts, tables, `text_boxes` and `lookup_tables` without fetching linked results. |
 | `entry_list` | Find one page of entries by `project`, `folder`, `schema_id`, exact `name`, `modified_after`, `modified_before`, `creator` or `author`. |
@@ -120,7 +120,7 @@ For `results_find`, `results_tables` and `results_rows`, `where` is an array suc
 
 `counts` covers the records read; `items` is limited (50 by default, maximum 100), pending first. Check `needs_accept`, `not_found_details` and `next_step`. A pending result is not attached to an entry until a person accepts it in Benchling.
 
-`results_list` with `entry` and `results_diff` accept `include_pending: true` for local plan history. On `results_list` the `pending` block is separate and repeated across pages; do not add it once per page. With `include_pending`, `pending_created_after` adds a schema/time window. `source: "this_home"` takes precedence when both sources find a record. `source: "schema_window"` is not proof of a particular entry or table. A diff places such records only on a unique matching table per side; inspect `pending_unplaced` for ambiguous matches.
+`results_list` with `entry` and `results_diff` accept `include_pending: true` for local plan history. On `results_list` the `pending` block is separate and repeated across pages; do not add it once per page. With `include_pending`, `pending_created_after` adds a tenant-wide schema/time window (`sources.schema_window.scope: "tenant_wide_schema"`, `entry_scoped: false`). `pending.counts` separates `this_home` from `schema_window`, and `next_step` counts only entry-scoped `this_home` records while noting any tenant-wide `schema_window` records separately. `source: "this_home"` takes precedence when both sources find a record. `source: "schema_window"` is not proof of a particular entry or table. A diff places such records only on a unique matching table per side; inspect `pending_unplaced` for ambiguous matches.
 
 `results_verify` compares an upload with the records Benchling holds. Provide a `plan_id` or an inline `payload`, never both. For `payload`, use the original [V2 bulk-create body](https://docs.benchling.com/docs/api/v2/benchling-api/assay-results/bulk-create-assay-results) with `assayResults` and optional `tableId`, a result list, or a list of bodies. Provide `result_ids` or `created_after` with optional `created_before`. An optional `entry` excludes other accepted entries, not pending records. A shared schema and wide time range can produce unrelated `extra` rows. The window is limited to 100 pages of 100 per schema; check `source.warnings`.
 
@@ -216,7 +216,7 @@ The results table must exist in the entry before results can be written to it ([
 - `unknown_pending` when the upload fits only without pending rows;
 - `unknown` when no single matching V3 part is found.
 
-`include_schema_pending: true` with `created_after` adds informational counts across the schema, not to `fits`. The tool reports capacity without saving a plan. `changes_plan` refuses known overflow with `table_capacity_exceeded` before staging files. Benchling's table limit is 1,000 rows. The toolkit caps each batch at 500 records, distinct from the bulk-create API's 4,000-record limit.
+`include_schema_pending: true` with `created_after` adds tenant-wide informational counts across the schema (`pending_schema` with `pending_schema_scope: "tenant_wide"`), not entry-scoped and not used for `fits`. The tool reports capacity without saving a plan. `changes_plan` refuses known overflow with `table_capacity_exceeded` before staging files. Benchling's table limit is 1,000 rows. The toolkit caps each batch at 500 records, distinct from the bulk-create API's 4,000-record limit.
 
 ### Upload, update and attach
 

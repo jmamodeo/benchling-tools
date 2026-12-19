@@ -19,6 +19,8 @@ The client's `env` block supplies `BENCHLING_TENANT_URL`, `BENCHLING_CLIENT_ID` 
 
 These controls do **not** protect against an untrusted client, an account able to inspect process memory or the environment, a process dump, copied configuration, or secrets pasted into a conversation. Redaction is not a general data-loss filter: it cannot reliably recognize transformed secrets or arbitrary sensitive notebook data. If a secret leaks, rotate it in Benchling, update private client settings and restart the server. Removing a server configuration does not revoke previously issued tokens or disable the app.
 
+Tenant hostnames, tenant slugs and `web_url` values are identifiers, not secrets. They are returned intentionally in `meta.tenant_url` and record `web_url` fields and saved in plans and journals; `redact` does not alter them. Redact transcripts, journals and exported bundles before sharing them outside your organization.
+
 ## Stale or replayed plans
 
 `changes_plan` writes a preview, not a Benchling change. `changes_apply` accepts a plan ID, not a new target or replacement content. The [architecture](../ARCHITECTURE.md) describes the journal sequence.

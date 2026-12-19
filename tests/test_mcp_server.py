@@ -269,9 +269,17 @@ async def test_full_entry_pages_parts_results_and_table_rows(client, fake) -> No
     assert first["pagination"]["results"] == {
         "offset": 0,
         "returned": 2,
-        "total": 3,
+        "total": None,
+        "total_known": False,
         "next_offset": 2,
     }
+    assert first["page_complete"] is False
+    assert first["truncated"] == {
+        "parts": True,
+        "results": True,
+        "table_rows": [TABLE_PART],
+    }
+    assert len(first["warnings"]) == 3
     assert first["pagination"]["table_rows"] == {"offset": 0, "limit_per_table": 1}
     assert len(first["tables"][TABLE_PART]["content"]["rows"]) == 1
     assert first["tables"][TABLE_PART]["pagination"] == {
@@ -1334,6 +1342,33 @@ async def test_every_tool_description_ends_with_its_write_class(client) -> None:
     assert "writes a local file or plan" in tools["export"].description
     assert "writes a local file or plan" in tools["changes_export"].description
     assert "writes to Benchling" in tools["changes_apply"].description
+
+
+def test_handshake_reports_package_version(runtime) -> None:
+    from benchling_tools import __version__
+    from benchling_tools.mcp_server import build_mcp_server
+
+    server = build_mcp_server(runtime)
+    init_options = server._mcp_server.create_initialization_options()
+    assert server._mcp_server.version == __version__
+    assert init_options.server_version == __version__
+
+
+def test_redact_preserves_tenant_url_and_web_url() -> None:
+    from benchling_tools.redact import redact, register_secret
+
+    register_secret("top-secret-client-value")
+    payload = {
+        "meta": {"tenant_url": "https://sandbox.benchling.com"},
+        "web_url": "https://sandbox.benchling.com/sandbox/f/lib_123/etr_456/edit",
+        "client_secret": "top-secret-client-value",
+        "note": "leaked top-secret-client-value in text",
+    }
+    cleaned = redact(payload)
+    assert cleaned["meta"]["tenant_url"] == "https://sandbox.benchling.com"
+    assert cleaned["web_url"] == "https://sandbox.benchling.com/sandbox/f/lib_123/etr_456/edit"
+    assert cleaned["client_secret"] == "[redacted]"
+    assert cleaned["note"] == "leaked [redacted] in text"
 
 
 async def test_schema_validation_errors_return_unified_envelopes(client, fake) -> None:

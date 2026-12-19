@@ -97,7 +97,7 @@ For containers, choose `barcodes`, exact `name`, `contents` or `registry_ids` (w
 - **Which entries?** `results_find` groups matches by entry and lists pending matches separately. `where` takes `FIELD=VALUE` strings, all required. Matching is local, exact and by ID for links. Narrow by project, creator or creation time. If `complete` is false, continue with `cursor`; the default scan stops after 20 pages per source.
 - **Which tables?** `results_tables` reports counts and, with `where`, scans whole tables. `results_rows` filters one page at a time, even if that page has no matches. Use a `docpart_…` part ID, or a `strtbl_…` table ID with `entry`. Pending results are not table rows.
 - **What changed?** `results_diff` pairs exact table names and row keys. Without a key it pairs by position. Report duplicate keys and unmatched tables. `resolve_barcodes` looks up containers; `compare_blobs` downloads attachments to compare hashes. Counts cover all differences, but samples default to 20 and stop at 200 per category. For the complete file, supply `output` and `file_format` (`json` or `csv`); `overwrite` defaults to false. Report the path, `row_count` and SHA-256 from `output`.
-- **Still pending?** `include_pending: true` on `results_list` with `entry`, or on `results_diff`, adds known uploads from this tenant's local plans. With `pending_created_after`, additional `schema_window` records may belong to other entries. Disclose that ambiguity and any `pending_unplaced` rows.
+- **Still pending?** `include_pending: true` on `results_list` with `entry`, or on `results_diff`, adds known uploads from this tenant's local plans. With `pending_created_after`, additional `schema_window` records are tenant-wide (`scope: "tenant_wide_schema"`, `entry_scoped: false`) and may belong to other entries; check `pending.counts` (`this_home` vs `schema_window`) and disclose that ambiguity and any `pending_unplaced` rows.
 
 ## Insights, history and local files
 
@@ -200,7 +200,7 @@ Pending results have no entry association yet. Entry-based checks use this tenan
 The toolkit writes as the app; the browser acts as the signed-in user, so the signed-in user needs access to the entry and the app needs access to its folder.
 
 1. If the user asked to view an entry, use its returned `web_url` after confirming its host matches the tenant. Do not invent a link.
-2. Confirm the title and tables with `entry_get` and `entry_inspect`. Check `ok` in every tool envelope (argument validation errors also return `ok: false` with `error.code == "validation_error"`; protocol `isError` indicates an unknown tool or transport/server failure).
+2. Confirm the title and tables with `entry_get` and `entry_inspect`. On `entry_get` with `full: true`, `completeness` only means no retrieval errors—check `page_complete` and `truncated`, and use `include_results: false` or `results_list`/`results_rows`/`export` for large entries. Check `ok` in every tool envelope (argument validation errors also return `ok: false` with `error.code == "validation_error"`; protocol `isError` indicates an unknown tool or transport/server failure).
 3. After a results upload, check `changes_status`, then `results_pending` with the plan ID.
 4. The results are pending until a person reviews and accepts them in Benchling. Ask them to compare counts first: acceptance may include all pending results matching the table's schema. Never accept on their behalf.
 5. Confirm `accepted` with `results_pending` and check `results_verify` against the plan. Only then plan updates to those records.
