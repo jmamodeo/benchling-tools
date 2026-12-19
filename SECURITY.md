@@ -16,6 +16,7 @@ Please report vulnerabilities privately using GitHub's
 - Configure [one MCP server per tenant](docs/setup.md). Supply `BENCHLING_TENANT_URL`, `BENCHLING_CLIENT_ID` and `BENCHLING_CLIENT_SECRET` through the client's server `env`, never in arguments, prompts, transcripts or issue reports.
 - Literal secrets in configuration files are plaintext. Prefer private secret injection. Restrict access to the client configuration, process environment, backups and logs. Verify the configured tenant before sending credentials.
 - The server keeps access tokens in memory and redacts credentials in errors and journals. This does not sanitize notebook data, files or client-side logs. Protect the tenant-specific state under `BENCHLING_TOOLS_HOME`, exported bundles, downloads and reports.
+- Tenant hostnames, tenant slugs and `web_url` links are identifiers, not secrets. They are intentionally returned (for example in `meta.tenant_url` and record `web_url` fields) and stored in plans and journals, and redaction leaves them intact. Scrub them before sharing transcripts, journals or bundles outside your organization.
 - Use a Read app for read-only clients. Limit project access and require the client to get approval before `changes_apply` and local file operations. A plan is not proof of consent.
 - If a secret is exposed, rotate it in the Benchling Developer Console, replace it at the client and restart the server. Removing a server entry does not revoke the app's access.
 
