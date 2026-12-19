@@ -169,7 +169,8 @@ class CompletenessIssue(BaseModel):
 class EntrySnapshot(BaseModel):
     """Structured entry content pinned to one version_id.
 
-    completeness is "partial" when issues lists anything that was not retrieved.
+    completeness is "partial" only when issues lists retrieval errors. It does not
+    reflect tool-level response paging (check page_complete and truncated on entry_get).
     """
 
     model_config = ConfigDict(populate_by_name=True)

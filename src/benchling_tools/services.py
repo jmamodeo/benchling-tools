@@ -910,7 +910,12 @@ class BenchlingService:
         }
 
     async def get_entry(
-        self, reference: str, *, full: bool = False, include_results: bool = True
+        self,
+        reference: str,
+        *,
+        full: bool = False,
+        include_results: bool = True,
+        max_results: int | None = None,
     ) -> dict[str, Any]:
         """Fetch an entry; with full=True assemble a snapshot of parts, tables and schema.
 
@@ -932,7 +937,7 @@ class BenchlingService:
             first = await self.api.request("GET", f"/entry/{entry_id}")
             version = entry_version(first)
             snapshot = await self._assemble_snapshot(
-                first, version, include_results=include_results
+                first, version, include_results=include_results, max_results=max_results
             )
             last = await self.api.request("GET", f"/entry/{entry_id}")
             final_version = entry_version(last)
@@ -2852,7 +2857,12 @@ class BenchlingService:
         }
 
     async def _assemble_snapshot(
-        self, entry: dict[str, Any], version: str, *, include_results: bool = True
+        self,
+        entry: dict[str, Any],
+        version: str,
+        *,
+        include_results: bool = True,
+        max_results: int | None = None,
     ) -> EntrySnapshot:
         entry_id = str(entry["id"])
         parts = [
@@ -2866,7 +2876,9 @@ class BenchlingService:
         schema = await self._fetch_entry_schema(entry, issues)
         fields = await self._fetch_entry_fields(entry_id, issues)
         if include_results:
-            results, result_retrieval = await self._fetch_linked_results(entry_id, issues)
+            results, result_retrieval = await self._fetch_linked_results(
+                entry_id, issues, max_results=max_results
+            )
         else:
             results, result_retrieval = [], {"skipped": True, "entry_filter": entry_id}
 
@@ -2967,9 +2979,13 @@ class BenchlingService:
             return None
 
     async def _fetch_linked_results(
-        self, entry_id: str, issues: list[CompletenessIssue]
+        self,
+        entry_id: str,
+        issues: list[CompletenessIssue],
+        *,
+        max_results: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Page through all results linked to the entry; returns records and retrieval metadata."""
+        """Page through results linked to the entry, stopping early once max_results are read."""
         results: list[dict[str, Any]] = []
         result_retrieval: dict[str, Any] = {
             "consistency": "independent_non_atomic",
@@ -2977,6 +2993,7 @@ class BenchlingService:
             "started_at": datetime.now(UTC).isoformat(),
             "pages": 0,
             "complete": False,
+            "has_more": False,
         }
         try:
             cursor: str | None = None
@@ -2989,7 +3006,11 @@ class BenchlingService:
                 cursor = page["next_token"]
                 if not cursor:
                     break
-            result_retrieval["complete"] = True
+                if max_results is not None and len(results) >= max_results:
+                    result_retrieval["has_more"] = True
+                    result_retrieval["early_stopped"] = True
+                    break
+            result_retrieval["complete"] = not result_retrieval["has_more"]
         except Exception as exc:
             result_retrieval["error"] = _error_text(exc)
             issues.append(
