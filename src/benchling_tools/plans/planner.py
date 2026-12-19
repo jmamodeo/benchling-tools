@@ -812,6 +812,8 @@ class ChangePlanner(
                     )
                     added += 1
             window = {
+                "scope": "tenant_wide_schema",
+                "entry_scoped": False,
                 "created_after": created_after,
                 "schema_ids": schemas,
                 "count": added,
@@ -865,13 +867,28 @@ class ChangePlanner(
             if (schema_id is None or item.get("schema_id") == schema_id)
             and (wanted is None or item.get("v2_id") in wanted or item.get("v3_id") in wanted)
         ]
-        placed = [item for item in items if item.get("table_id") is not None]
-        if items:
+        this_home_items = [item for item in items if item.get("source") == "this_home"]
+        schema_window_items = [item for item in items if item.get("source") == "schema_window"]
+        placed = [item for item in this_home_items if item.get("table_id") is not None]
+        if this_home_items:
             next_step = readback.pending_next_step(
-                len(items),
+                len(this_home_items),
                 entry_id=entry_id,
                 table_names=self._pending_tables(placed, found["names"]) or None,
                 web_url=resolved.get("web_url") or found["web_url"],
+            )
+            if schema_window_items and created_after is not None and next_step is not None:
+                note = readback.schema_window_next_step_note(
+                    len(schema_window_items),
+                    created_after=created_after,
+                    has_entry_scoped=True,
+                )
+                next_step = f"{next_step} {note}"
+        elif schema_window_items and created_after is not None:
+            next_step = readback.schema_window_next_step_note(
+                len(schema_window_items),
+                created_after=created_after,
+                has_entry_scoped=False,
             )
         elif not found["plans"] and created_after is None:
             next_step = readback.NO_ENTRY_PLANS_NEXT_STEP
@@ -882,6 +899,10 @@ class ChangePlanner(
             "entry_id": entry_id,
             "plans": found["plans"],
             "count": len(items),
+            "counts": {
+                "this_home": len(this_home_items),
+                "schema_window": len(schema_window_items),
+            },
             "items": items[:limit],
             "truncated": len(items) > limit,
             "not_found": found["not_found"][:limit],
@@ -970,6 +991,7 @@ class ChangePlanner(
         counted: dict[str, tuple[int, bool]] = {}
         for table in report["tables"]:
             schema_id = table.get("schema_id")
+            table["pending_schema_scope"] = "tenant_wide"
             if not isinstance(schema_id, str):
                 table["pending_schema"] = None
                 continue
@@ -986,9 +1008,9 @@ class ChangePlanner(
                 else None
             )
         report["warnings"].append(
-            f"pending_schema counts pending results of each table's schema created at or after "
-            f"{created_after} on any entry, because V2 assay-result lists have no entry filter. "
-            "It is not used for fits"
+            f"pending_schema (scope: tenant_wide) counts pending results of each table's schema "
+            f"created at or after {created_after} on any entry, because V2 assay-result lists "
+            "have no entry filter. It is not entry-scoped and is not used for fits"
         )
 
     async def read_back_results(

@@ -120,7 +120,7 @@ For `results_find`, `results_tables` and `results_rows`, `where` is an array suc
 
 `counts` covers the records read; `items` is limited (50 by default, maximum 100), pending first. Check `needs_accept`, `not_found_details` and `next_step`. A pending result is not attached to an entry until a person accepts it in Benchling.
 
-`results_list` with `entry` and `results_diff` accept `include_pending: true` for local plan history. On `results_list` the `pending` block is separate and repeated across pages; do not add it once per page. With `include_pending`, `pending_created_after` adds a schema/time window. `source: "this_home"` takes precedence when both sources find a record. `source: "schema_window"` is not proof of a particular entry or table. A diff places such records only on a unique matching table per side; inspect `pending_unplaced` for ambiguous matches.
+`results_list` with `entry` and `results_diff` accept `include_pending: true` for local plan history. On `results_list` the `pending` block is separate and repeated across pages; do not add it once per page. With `include_pending`, `pending_created_after` adds a tenant-wide schema/time window (`sources.schema_window.scope: "tenant_wide_schema"`, `entry_scoped: false`). `pending.counts` separates `this_home` from `schema_window`, and `next_step` counts only entry-scoped `this_home` records while noting any tenant-wide `schema_window` records separately. `source: "this_home"` takes precedence when both sources find a record. `source: "schema_window"` is not proof of a particular entry or table. A diff places such records only on a unique matching table per side; inspect `pending_unplaced` for ambiguous matches.
 
 `results_verify` compares an upload with the records Benchling holds. Provide a `plan_id` or an inline `payload`, never both. For `payload`, use the original [V2 bulk-create body](https://docs.benchling.com/docs/api/v2/benchling-api/assay-results/bulk-create-assay-results) with `assayResults` and optional `tableId`, a result list, or a list of bodies. Provide `result_ids` or `created_after` with optional `created_before`. An optional `entry` excludes other accepted entries, not pending records. A shared schema and wide time range can produce unrelated `extra` rows. The window is limited to 100 pages of 100 per schema; check `source.warnings`.
 
@@ -216,7 +216,7 @@ The results table must exist in the entry before results can be written to it ([
 - `unknown_pending` when the upload fits only without pending rows;
 - `unknown` when no single matching V3 part is found.
 
-`include_schema_pending: true` with `created_after` adds informational counts across the schema, not to `fits`. The tool reports capacity without saving a plan. `changes_plan` refuses known overflow with `table_capacity_exceeded` before staging files. Benchling's table limit is 1,000 rows. The toolkit caps each batch at 500 records, distinct from the bulk-create API's 4,000-record limit.
+`include_schema_pending: true` with `created_after` adds tenant-wide informational counts across the schema (`pending_schema` with `pending_schema_scope: "tenant_wide"`), not entry-scoped and not used for `fits`. The tool reports capacity without saving a plan. `changes_plan` refuses known overflow with `table_capacity_exceeded` before staging files. Benchling's table limit is 1,000 rows. The toolkit caps each batch at 500 records, distinct from the bulk-create API's 4,000-record limit.
 
 ### Upload, update and attach
 

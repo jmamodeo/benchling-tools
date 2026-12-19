@@ -333,13 +333,17 @@ async def test_schema_pending_is_reported_and_not_used_for_fits(runtime, fake) -
     )
     table = only_table(data)
     assert table["pending_schema"] == 2
+    assert table["pending_schema_scope"] == "tenant_wide"
     assert table["pending_schema_complete"] is True
     assert table["remaining_with_schema_pending"] == 3
     assert table["fits"] is True
     plate = next(item for item in data["tables"] if item["table_id"] == "strtbl_plate")
     assert plate["pending_schema"] == 0
+    assert plate["pending_schema_scope"] == "tenant_wide"
     assert plate["remaining_with_schema_pending"] is None
-    assert any("no entry filter" in warning for warning in data["warnings"])
+    assert any(
+        "tenant_wide" in warning and "no entry filter" in warning for warning in data["warnings"]
+    )
     assert len(fake.writes()) == writes
 
 
@@ -367,6 +371,7 @@ async def test_a_table_without_a_schema_has_no_schema_pending(runtime, fake) -> 
         ENTRY_ID, include_schema_pending=True, created_after="2026-01-01T00:00:00Z"
     )
     assert only_table(data)["pending_schema"] is None
+    assert only_table(data)["pending_schema_scope"] == "tenant_wide"
 
 
 async def test_mcp_capacity_reports_when_an_inline_spec_does_not_fit(invoke, fake) -> None:

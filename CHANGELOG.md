@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format is based on
 ### Added
 
 - `entry_get` with `full: true` now returns `page_complete`, `truncated` (`parts`, `results`, `table_rows`), `warnings` when paged, `pagination.results.total_known`, and an `include_results` option (default `true`) to skip the linked-results walk.
+- Schema-window pending results now carry explicit scope labels: `sources.schema_window` includes `scope: "tenant_wide_schema"` and `entry_scoped: false`, `results_list` `pending` adds `counts` (`this_home` and `schema_window`), and `results_capacity` adds `pending_schema_scope: "tenant_wide"` per table.
 - `insights_dashboards_list`, `insights_dashboards_get`, `insights_blocks_get`, `insights_views_list` and `insights_views_get` read dashboard, block and custom view definitions without running queries.
 - `results_find` searches by schema and field values across entries, groups matches by entry and reports pending matches separately. It returns a cursor for scans that hit `max_pages`.
 - `export` with `kind: "results-table"` can combine several entries, a folder or a date-bounded project into one JSON or CSV file, preserving each row's `entry_id`, `table_name` and `table_id`.
@@ -17,6 +18,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- MCP `initialize` now reports the `benchling-tools` package version (`serverInfo.version`) instead of the `mcp` library version.
 - `benchling-tools --help` and `benchling-tools --version` print usage or the package version and exit, and any other argument is a usage error, instead of silently starting the stdio server. With no arguments, the command still serves MCP on stdio.
 - The setup guide no longer says that `doctor` returns an empty page; it explains that an empty `entry_list` page does not prove access to a particular project.
 - Insights reads reject missing IDs and unexpected block pagination. Result searches validate cursors, avoid repeated pending results and reject malformed result pages. Audit history rejects malformed pagination and compares timestamp bounds including fractional seconds.
@@ -30,6 +32,7 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 
 - `entry_get` with `full: true` now stops fetching linked-result pages once `result_offset + result_limit` records are read, reporting `pagination.results.total: null` and `total_known: false` when more pages remain.
+- `results_list` with `include_pending` and `pending_created_after` now bases `pending.next_step` on the entry-scoped `this_home` count and describes tenant-wide `schema_window` results in a separate sentence so they are not presented as confirmed uploads to that entry.
 - **Breaking:** `benchling-tools` now starts a stdio MCP server directly. Configure one server per tenant with `BENCHLING_TENANT_URL`, `BENCHLING_CLIENT_ID` and `BENCHLING_CLIENT_SECRET` in the client's `env` block. Startup and discovery work without credentials; `auth_status` and `doctor` identify missing variables.
 - **Breaking:** plans, journals, locks and upload references start fresh per normalized tenant URL under `BENCHLING_TOOLS_HOME`. [Reconcile pending uploads before switching](docs/setup.md#upgrading) and recreate outstanding previews. Old files and keychain entries are neither imported nor deleted.
 - Refreshed the vendored public V3 OpenAPI snapshot and `contracts/openapi-manifest.json` to the 2026-11-23 specification. The V2 snapshot and checksum are unchanged. On the routes this toolkit uses, that specification adds registration-table and inventory-table document part types, adds optional `lookupSchema`, `isSubmittable`, and `submissionStatus` fields on `DocumentPartLookupTable`, notes a 50,000-cell cap on unstructured tables in create and insert descriptions, and removes the deprecated `content` and `sectionUuid` properties from `UpdateEntryInput`. Request and response shapes this toolkit already sends and parses are unchanged: writes use `partsMutation`, not the removed fields, and reads keep unknown part types as opaque data.

@@ -51,6 +51,7 @@ async def test_entry_point_answers_an_mcp_client_without_arguments(tmp_path: Pat
     ):
         initialized = await client.initialize()
         assert initialized.serverInfo.name == "benchling-tools"
+        assert initialized.serverInfo.version == __version__
         names = {tool.name for tool in (await client.list_tools()).tools}
     assert {"auth_status", "doctor"} <= names
 
