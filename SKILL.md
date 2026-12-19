@@ -200,7 +200,7 @@ Pending results have no entry association yet. Entry-based checks use this tenan
 The toolkit writes as the app; the browser acts as the signed-in user, so the signed-in user needs access to the entry and the app needs access to its folder.
 
 1. If the user asked to view an entry, use its returned `web_url` after confirming its host matches the tenant. Do not invent a link.
-2. Confirm the title and tables with `entry_get` and `entry_inspect`.
+2. Confirm the title and tables with `entry_get` and `entry_inspect`. Check `ok` in every tool envelope (argument validation errors also return `ok: false` with `error.code == "validation_error"`; protocol `isError` indicates an unknown tool or transport/server failure).
 3. After a results upload, check `changes_status`, then `results_pending` with the plan ID.
 4. The results are pending until a person reviews and accepts them in Benchling. Ask them to compare counts first: acceptance may include all pending results matching the table's schema. Never accept on their behalf.
 5. Confirm `accepted` with `results_pending` and check `results_verify` against the plan. Only then plan updates to those records.
