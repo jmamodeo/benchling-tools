@@ -97,6 +97,7 @@ def build_mcp_server(runtime: Runtime | None = None) -> FastMCP:
     server = FastMCP(
         "benchling-tools", instructions=INSTRUCTIONS, log_level="WARNING", lifespan=lifespan
     )
+    server._mcp_server.version = __version__
     for handler, writes in TOOLS:
         server.add_tool(
             _bind(handler, active),
